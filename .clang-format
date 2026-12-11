@@ -8,3 +8,6 @@ AllowShortFunctionsOnASingleLine: Empty
 AllowShortIfStatementsOnASingleLine: Never
 SortIncludes: false
 PointerAlignment: Right
+AccessModifierOffset: -4
+InsertBraces: true
+SeparateDefinitionBlocks: Always
