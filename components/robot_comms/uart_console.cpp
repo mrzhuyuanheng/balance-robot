@@ -111,6 +111,7 @@ void start_uart_console(ConsoleChannels &channels)
     config.source_clk = UART_SCLK_DEFAULT;
     ESP_ERROR_CHECK(uart_param_config(port, &config));
     ESP_ERROR_CHECK(uart_driver_install(port, 1024, 1024, 0, nullptr, 0));
-    configASSERT(xTaskCreate(console_task, "robot_uart", 8192, &channels, 3, nullptr) == pdPASS);
+    const auto created = xTaskCreate(console_task, "robot_uart", 8192, &channels, 3, nullptr);
+    ESP_ERROR_CHECK(created == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
 }
 } // namespace robot
