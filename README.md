@@ -3,8 +3,8 @@
 基于 ESP32 的二轮平衡机器人软件框架。目标是支持 IMU/编码器状态估计、
 PID/LQR、双电机 FOC，以及串口、Bluepad32 手柄、手机蓝牙和 Wi-Fi 接入。
 
-**当前阶段：可编译的框架与模拟演示。没有真实电机输出，也尚未实现实车平衡。**
-IMU 和电机常数、控制增益、频率、引脚与故障阈值在硬件就位后确定。
+**当前阶段：V4 第一批只读接入代码与构建验证。默认仍为模拟演示；没有真实电机输出，也尚未实现实车平衡。**
+已有可选 BMI160／双 AS5600 只读诊断与独立软件禁用锁存；未烧录验证。电流采集、真实融合、Kt、控制增益与故障阈值尚未接入或确认。
 
 ## 先读哪些文档
 
@@ -26,12 +26,13 @@ components/
   robot_types/              状态、指令、结果、SI单位和时间
   robot_input/              单一驾驶权、会话、序号与有效期
   robot_control/            PID/LQR纯计算及左右轮转矩分配
-  robot_sensors/            六轴样本接口和静止模拟IMU
+  robot_sensors/            样本接口、静止模拟IMU与只读BMI160/AS5600诊断
   robot_estimation/         状态估计接口和静止演示实现
   robot_motors/             电机接口和无输出适配器
   robot_comms/              UART、有界请求入口及行缓冲
   robot_debug/              共用命令解析和应答格式
-  board/                    待实物接入的板级配置边界
+  board/                    禁用专用板级入口与唯一双I²C所有者
+  dengfoc_v4/               从已验证foc工程引入的BSP快照（保留许可）
 tests/                      主机行为测试
 tools/                      主机交互演示
 simulation/                 后续模型和回放约定
@@ -87,11 +88,25 @@ idf.py -B build-esp32 -p /dev/ttyUSB0 flash monitor
 设备回显关闭；需要时开启终端本地回显。命令以 LF 或 CRLF 结束。
 启动日志后出现 `event demo=esp32 physical_outputs=disabled`。
 
-固件中应用任务定期更新模拟状态，独立 UART 任务处理交互；慢速串口发送不会阻塞应用任务。
+固件中应用任务定期更新模拟状态；UART RX/TX分离，慢速发送不阻塞应用或RX。
+`emergency`绕过普通队列/回复额度并撤销板级许可，本批锁存仅重启解除；不是已验证的硬件急停。
 初始构建使用 SDK 默认 Flash/分区设置，实物接入后需与板载 Flash 容量核对。
+
+## V4 只读诊断（默认关闭）
+
+```sh
+idf.py -B build-esp32 menuconfig
+# Balance robot first-stage bring-up → Read-only V4 BMI160 and AS5600 diagnostics
+idf.py -B build-esp32 build
+```
+
+GPIO12/六路PWM仍保持低，不创建FOC、电流/ADC或电机对象、不自动校准。
+启用后按V4接线读取BMI160和两个AS5600，约每秒输出`diag`，包含单位、成功读取时间、有效性和错误计数。
+BMI160是**原生传感器坐标，未校准、未融合**；AS5600是单圈原生角度，不是左右轮归一里程。
+数据不会注入模拟RobotState，`arm`仍拒绝。上板步骤和检查边界见[第一批接入指南](docs/v4-readonly-bringup.md)。
 
 ## 后续推进
 
-先接一个实际 IMU、姿态估计和双 FOC，完成方向/时序验证，再整定 PID。
+先接入 BMI160、姿态估计和双 FOC，完成方向/时序验证，再整定 PID。
 Bluepad32、Wi-Fi 和手机蓝牙通过共用业务接口接入。
 LQR 需要离线物理模型与增益，当前零参考计算器不等于完整的车辆跟踪控制器。

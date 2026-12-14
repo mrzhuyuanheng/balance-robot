@@ -6,7 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 if(ROBOT_HOST_BUILD)
     set(CMAKE_CXX_EXTENSIONS OFF)
-    project(balance_robot LANGUAGES CXX)
+    project(balance_robot LANGUAGES C CXX)
     include(cmake/robot_core.cmake)
     enable_testing()
     add_subdirectory(tests)

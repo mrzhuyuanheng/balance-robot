@@ -5,6 +5,8 @@ add_library(robot_core
     components/robot_input/command_arbiter.cpp
     components/robot_control/controllers.cpp
     components/robot_app/runtime.cpp
+    components/robot_sensors/sensor_decode.cpp
+    components/robot_sensors/readonly_sensors.cpp
     components/robot_debug/protocol.cpp
 )
 foreach(module IN LISTS ROBOT_MODULES)

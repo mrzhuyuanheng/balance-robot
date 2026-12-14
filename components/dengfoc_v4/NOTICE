@@ -1,0 +1,15 @@
+DengFOC V4 Board Support Package
+Copyright 2026 yhzhu
+
+Original BSP source code, build files, documentation and the bundled board_info
+example in this component are licensed under the Apache License, Version 2.0.
+See LICENSE for the full terms.
+
+The package follows the organization of Espressif's ESP-BSP project. No board
+implementation source was copied from ESP-BSP. Pin assignments and physical
+parameters refer to the DengFOC V4 hardware documentation.
+
+This license does not cover code or materials outside this component, generated
+build outputs, downloaded third-party dependencies, upstream course code,
+schematics or datasheets. Their existing notices and licenses remain applicable.
+This is a third-party BSP, not an official Espressif package.

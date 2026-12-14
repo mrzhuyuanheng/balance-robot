@@ -62,3 +62,11 @@ python3 tools/format.py --check
 需要系统可执行的clang-format，格式见`.clang-format`。
 文件按职责拆分，公开接口说明单位和所有权，关键运行逻辑配注释。
 修改后更新实现清单；改变架构同时更新设计主文档。
+
+## V4第一批补充
+
+BSP快照与组件依赖已接入，见third_party/README.md与docs/v4-readonly-bringup.md。
+格式脚本覆盖维护的C++/头文件；排除原样保存的dengfoc_v4快照。BSP真实C源码通过主机外设替身测试，不等价于硬件验证。
+UART RX只解析/入队或撤销安全许可，TX独占协议写出；应用独占Runtime。
+只读采集采用SensorRegisters可测试传输边界，IDF适配每次事务5ms超时，不做无限重试。
+后续不得把只读采集对象和原生AS5600对象并行读取同一编码器；应桥接为同一采集源。

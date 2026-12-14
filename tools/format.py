@@ -18,7 +18,8 @@ files = sorted(
     str(path)
     for directory in ("main", "components", "tests", "tools")
     for path in (root / directory).rglob("*")
-    if path.suffix in (".cpp", ".hpp")
+    if path.suffix in (".cpp", ".hpp", ".h")
+    and "dengfoc_v4" not in path.parts
 )
 flags = ["--dry-run", "--Werror"] if args.check else ["-i"]
 subprocess.run([formatter, *flags, *files], check=True)

@@ -1,0 +1,10 @@
+menu "Balance robot first-stage bring-up"
+config ROBOT_V4_READONLY_DIAGNOSTICS
+    bool "Read-only V4 BMI160 and AS5600 diagnostics"
+    default n
+    help
+        Initialize both I2C buses and stream raw sensor diagnostics at low rate.
+        Shared driver power and all PWM pins remain disabled. No FOC objects,
+        motor calibration, current control or physical balancing are created.
+        Native sensor axes are not calibrated body-frame states.
+endmenu

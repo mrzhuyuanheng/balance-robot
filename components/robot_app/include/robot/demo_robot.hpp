@@ -32,6 +32,32 @@ public:
         return result;
     }
 
+    // Called by the owning application task, never from communication/ISR context.
+    void emergency(TimeUs now)
+    {
+        Request request;
+        request.action = Action::Emergency;
+        request.context = {Source::Serial, 1, 0, 0, now};
+        handle(request, now);
+    }
+
+    Result handle_guarded(const Request &request, TimeUs now, std::uint32_t submitted_generation,
+                          std::uint32_t generation, bool latched)
+    {
+        if (latched)
+        {
+            emergency(now);
+        }
+        const bool query = request.action == Action::Status || request.action == Action::Help;
+        if (!query && request.action != Action::Emergency &&
+            (latched || submitted_generation != generation))
+        {
+            return {request.context.request_id, ResultCode::Rejected,
+                    latched ? Reason::Faulted : Reason::Stale, snapshot(now)};
+        }
+        return handle(request, now);
+    }
+
     Snapshot snapshot(TimeUs now)
     {
         return runtime_.snapshot(now);

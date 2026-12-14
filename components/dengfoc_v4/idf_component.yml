@@ -1,0 +1,12 @@
+# SPDX-FileCopyrightText: 2026 yhzhu
+# SPDX-License-Identifier: Apache-2.0
+
+version: "0.1.0"
+license: "Apache-2.0"
+description: "DengFOC V4 board support: pinout, shared motor gate and dual I2C buses"
+targets:
+  - esp32
+tags:
+  - bsp
+dependencies:
+  idf: ">=5.5.2,<5.6"
