@@ -1,10 +1,17 @@
-menu "Balance robot first-stage bring-up"
+menu "Balance robot V4"
 config ROBOT_V4_READONLY_DIAGNOSTICS
-    bool "Read-only V4 BMI160 and AS5600 diagnostics"
-    default n
+    bool "Stream V4 sensor and complementary-filter diagnostics"
+    default y
     help
-        Initialize both I2C buses and stream raw sensor diagnostics at low rate.
-        Shared driver power and all PWM pins remain disabled. No FOC objects,
-        motor calibration, current control or physical balancing are created.
-        Native sensor axes are not calibrated body-frame states.
+        Stream raw BMI160/AS5600 and native-axis complementary attitude at 1Hz.
+        Sensors always initialize in the V4 hardware application; this option
+        only controls diagnostic streaming. No FOC/PWM/calibration is created.
+choice ROBOT_CONTROLLER
+    prompt "Controller implementation (unconfigured, outputs disabled)"
+    default ROBOT_CONTROLLER_PID
+config ROBOT_CONTROLLER_PID
+    bool "PID"
+config ROBOT_CONTROLLER_LQR
+    bool "LQR (stationary longitudinal reference only)"
+endchoice
 endmenu

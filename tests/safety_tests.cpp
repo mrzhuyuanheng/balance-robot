@@ -1,5 +1,6 @@
 #include "robot/emergency_stop.hpp"
-#include "robot/demo_robot.hpp"
+#include "robot/runtime.hpp"
+#include "robot/pid_controller.hpp"
 #include "test_support.hpp"
 #include <cstring>
 
@@ -22,8 +23,10 @@ void latch()
 
 void dispatch()
 {
-    DemoRobot demo;
-    demo.tick(0.01f, 100);
+    PidController controller({});
+    Runtime demo(controller, {{1000, 2, 3}, 1000, 0.1f, 1});
+    demo.start();
+    demo.tick({}, false, 0.01f, 100);
     Request request;
     request.context = {Source::Serial, 1, 1, 1, 100};
     request.action = Action::Acquire;

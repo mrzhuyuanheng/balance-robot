@@ -1,3 +1,5 @@
+#include "robot/pid_controller.hpp"
+#include "robot/lqr_controller.hpp"
 #include "robot/line_buffer.hpp"
 #include "robot/protocol.hpp"
 #include "robot/runtime.hpp"

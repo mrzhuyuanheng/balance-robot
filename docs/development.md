@@ -1,72 +1,62 @@
-# 开发指南
+# 开发与接入指南
 
-## 核心阅读顺序
+## 阅读顺序
 
-1. `robot_types/include/robot/types.hpp`：各层传什么。
-2. `robot_app/include/robot/demo_robot.hpp`：如何把模块装配起来。
-3. `robot_app/runtime.cpp`：状态、输出许可、tick和请求处理。
-4. `robot_input/command_arbiter.cpp`：驾驶来源、有效期和序号。
-5. `robot_control/controllers.cpp`：速度PI、姿态PD、LQR和转矩分配。
-6. `robot_debug/protocol.cpp`：文本变成业务请求，结果变成应答。
-7. `robot_comms/uart_console.cpp`与`robot_app/idf_runtime.cpp`：任务间如何交接。
+1. `main/app_main.cpp` → `components/robot_app/app.cpp`：唯一V4应用与硬件装配。
+2. `robot_core/include/robot/types.hpp`：SI数据和状态；`imu.hpp`、`attitude_filter.hpp`、`controller.hpp`、`transport.hpp`是替换边界。
+3. `robot_drivers/bmi160.cpp`、`as5600.cpp`：分别采集单设备；`i2c_register_io.cpp`做有界硬件传输。
+4. `robot_core/complementary_filter.cpp`与`state_estimator.cpp`：姿态/状态计算，与寄存器分离。
+5. `robot_core/pid_controller.cpp`、`lqr_controller.cpp`、`control_math.cpp`：策略和转矩分配。
+6. `robot_core/runtime.cpp`、`command_arbiter.cpp`：状态和驾驶权；应用任务是唯一所有者。
+7. `robot_core/line_protocol.cpp`、`protocol.cpp`、`diagnostic_protocol.cpp`：组行/解析/格式化。
+8. `robot_app/uart_console.cpp`负责RX/TX任务；`robot_drivers/uart_transport.cpp`只负责字节IO。
 
-上述模块路径均位于components下。main只启动，不处理控制算法。
+算法/协议头文件不含IDF。仅robot_drivers、BSP、app依赖硬件；驱动不反向依赖app。
+具体实现直接在app装配，不用工厂/注册表。模拟装配在tools/support，不进生产公共头文件。
 
-## 两种构建
-
-主机构建只编译纯C++核心、测试和robot_demo，不能包含FreeRTOS或ESP-IDF头文件。
-ESP32构建使用同一核心，加上UART、队列和周期任务。SDK内部保留GNU C++扩展；
-主机使用严格C++17，避免意外依赖SDK扩展。
+## 主机验证
 
 ```sh
 cmake -S . -B build-host -DROBOT_HOST_BUILD=ON
 cmake --build build-host
 ctest --test-dir build-host --output-on-failure
+python3 tools/format.py --check
+./build-host/robot_demo
 ```
+
+主机编译真实core和设备寄存器逻辑；IDF设备传输由替身隔离。模拟演示按输入事件推进，不是物理实时仿真。
+不要通过删健康/时间检查来简化代码；测试关注行为，不测试搬文件或逐行复制算法。
+
+## 固件验证
 
 ```sh
 . /path/to/esp-idf/export.sh
+idf.py -B build-esp32 menuconfig
 idf.py -B build-esp32 build
 ```
 
-修改共用头文件必须同时验证主机和ESP32构建。
+当前仅V4＋BMI160/AS5600。传感器始终初始化，菜单诊断开关只控制约1Hz输出；可选PID/LQR均未配置实物参数。
+固件不烧录即不宣称硬件验证；真实输出仍关闭。构建独立配置示例见v4-readonly-bringup.md。
+共用或固件代码改变后运行主机CTest、格式检查和ESP32编译；选择相关的控制配置检查条件分支。
 
-## 接入真实硬件
+## 接口实现约定
 
-为ImuReader、StateEstimator、MotorIO新增独立实现，保留现有模拟实现供主机验证。
-新增真实装配入口时，分开配置板级参数、控制参数和运行阈值；不修改NullMotors使其输出。
-MotorIO的ready必须代表初始化、编码器/电流校准和驱动状态均符合运行条件。
+- ImuReader：只采集SI样本并处理错误/成功时间，坐标和校准含义必须明确。现在仅Bmi160。
+- AttitudeFilter：用样本时间，不能把重复查询当新采样。当前互补滤波是原生小角度诊断；后续Kalman实现复用同接口。
+- StateEstimator：调用者先确认姿态/轮反馈是车体坐标、已校准且年龄/时序有效，再做组合。
+- Controller：PID/LQR只计算，不读硬件/全局时钟或打印；配置有单位、有限性和显式ready。
+- ByteTransport：read有超时，write在TX可阻塞，返回完整帧是否被传输接受；不等于远端确认。
+- LineProtocol/RequestSink：通信不写控制器/电机；新增来源需独立会话、结果路由与授权，不能多个消费者争抢UART结果队列。
+- RegisterIO：单设备端点，BSP拥有总线生命周期；不可同时另建原生AS5600读取者。
 
-先确定紧急禁用、故障锁存和输出授权，再连接真实驱动。
-FOC接口封装周期服务，不能把整个应用交给教学例程里的无限循环。
-传感器采集和电机反馈应明确采集时间、读失败行为和最大执行时间。
+真实MotorIO后端须区分prepare/calibrate/ready/enable，不能直接调用教学foc::run。
+共享GPIO12由唯一板级许可控制，急停只能撤销；旧代次检查必须在实际enable处原子实施。
 
-## 新增通信入口
 
-协议适配先转换为Request或最新驾驶快照，再交给应用。
-蓝牙回调中不要做控制计算或打印每个数据包。所有BLDCMotor和控制器状态由应用任务修改。
-目前QueueRequestSink供UART使用，结果路由只有UART消费者。
-接入多客户端时增加按来源/会话路由的结果出口，不能让多个接收者争抢同一结果队列。
-手机蓝牙与Bluepad32共用BTstack；Wi-Fi/BLE写请求需实现授权后再开放。
+## 2026-12-15结构收拢
 
-## 测试和格式
+IDF组件收拢为dengfoc_v4、robot_drivers、robot_core和robot_app。core内部仍按单职责拆文件，不按每个小接口拆组件。
+通用IMU/滤波/控制/字节收发/行协议头位于robot_core/include/robot；当前实现分别为Bmi160、ComplementaryFilter、PID/LQR、UartTransport/LineProtocol。
 
-行为测试检查来源仲裁、断线归零、计算结果、故障锁存和串口解析。
-测试预期值手算，不重复实现算法；不为注释、目录或单纯字段复制编写测试。
-
-```sh
-python3 tools/format.py
-python3 tools/format.py --check
-```
-
-需要系统可执行的clang-format，格式见`.clang-format`。
-文件按职责拆分，公开接口说明单位和所有权，关键运行逻辑配注释。
-修改后更新实现清单；改变架构同时更新设计主文档。
-
-## V4第一批补充
-
-BSP快照与组件依赖已接入，见third_party/README.md与docs/v4-readonly-bringup.md。
-格式脚本覆盖维护的C++/头文件；排除原样保存的dengfoc_v4快照。BSP真实C源码通过主机外设替身测试，不等价于硬件验证。
-UART RX只解析/入队或撤销安全许可，TX独占协议写出；应用独占Runtime。
-只读采集采用SensorRegisters可测试传输边界，IDF适配每次事务5ms超时，不做无限重试。
-后续不得把只读采集对象和原生AS5600对象并行读取同一编码器；应桥接为同一采集源。
+LineProtocol遇到ByteTransport负读错误时调用reset_input，丢弃不完整帧；不能把中断前后的字节拼成命令。
+只读诊断中的buses字段只表示两条总线初始化；m0_endpoint/m1_endpoint表示设备添加；imu_endpoint还包含芯片初始化结果，imu_init表示BMI160初始化及回读成功。

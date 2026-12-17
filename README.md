@@ -1,112 +1,75 @@
 # balance-robot
 
-基于 ESP32 的二轮平衡机器人软件框架。目标是支持 IMU/编码器状态估计、
-PID/LQR、双电机 FOC，以及串口、Bluepad32 手柄、手机蓝牙和 Wi-Fi 接入。
+DengFOC V4 二轮平衡车工程：仅适配 V4、BMI160 与双 AS5600。
+采用 ESP-IDF，算法和协议核心可在PC编译测试。目标支持互补/其他姿态滤波、PID与LQR，接口通用，具体实现按需要增加。
 
-**当前阶段：V4 第一批只读接入代码与构建验证。默认仍为模拟演示；没有真实电机输出，也尚未实现实车平衡。**
-已有可选 BMI160／双 AS5600 只读诊断与独立软件禁用锁存；未烧录验证。电流采集、真实融合、Kt、控制增益与故障阈值尚未接入或确认。
+**当前是V4只读硬件诊断阶段，尚未上板验证。没有真实电机输出，也没有实车平衡能力。**
+固件主线已直接装配V4、BMI160、双AS5600、互补滤波与诊断快照，不再运行静止模拟机器人。诊断姿态仍是未校准原生坐标；PID/LQR配置均未就绪，NullMotors不输出，arm仍拒绝。
 
-## 先读哪些文档
-
-- [软件设计主文档](docs/plans/2026-12-11-software-framework-design.md)：职责、数据、控制链、状态与通信。
-- [当前实现清单](docs/implementation-status.md)：明确哪些已实现、哪些只有接口。
-- [串口命令和应答](docs/serial-protocol.md)：如何确认命令生效、为何 arm 被拒绝。
-- [开发与接入指南](docs/development.md)：构建、测试及后续扩展位置。
-- [验证记录](docs/validation.md)：本次执行的检查和未验证范围。
-- [早期图文讨论稿](docs/discussion/software-framework-discussion.html)：用于理解总体关系。
-
-设计文档以后都在这个仓库维护。主要入口是 `docs/README.md`。
-
-## 目录
+## 四个组件
 
 ```text
-main/                       配置与启动入口，main.cpp不承载控制逻辑
+main/app_main.cpp                 只启动应用
 components/
-  robot_app/                单所有者运行状态、周期执行与模拟装配
-  robot_types/              状态、指令、结果、SI单位和时间
-  robot_input/              单一驾驶权、会话、序号与有效期
-  robot_control/            PID/LQR纯计算及左右轮转矩分配
-  robot_sensors/            样本接口、静止模拟IMU与只读BMI160/AS5600诊断
-  robot_estimation/         状态估计接口和静止演示实现
-  robot_motors/             电机接口和无输出适配器
-  robot_comms/              UART、有界请求入口及行缓冲
-  robot_debug/              共用命令解析和应答格式
-  board/                    禁用专用板级入口与唯一双I²C所有者
-  dengfoc_v4/               从已验证foc工程引入的BSP快照（保留许可）
-tests/                      主机行为测试
-tools/                      主机交互演示
-simulation/                 后续模型和回放约定
-third_party/                后续外部依赖集成说明
-docs/                       设计、协议、验证和开发说明
+  dengfoc_v4/                     从foc引入的BSP快照，保留来源许可
+  robot_drivers/                  BMI160、AS5600、V4总线、I²C与UART硬件实现
+  robot_core/                     纯C++数据、滤波、状态组合、PID/LQR、运行状态和协议
+    include/robot/                通用接口：imu、attitude_filter、controller、transport
+  robot_app/                      唯一应用对象、调度、RX/TX与诊断快照
+tests/                            行为测试；外设替身不代表实物验证
+tools/support/                    主机模拟装配，不进入固件
+third_party/                      依赖来源和已跑通配置的归档边界
+docs/                             当前设计、实现清单、接入与验证
 ```
 
-## 在PC上运行
+数据路径：`BMI160 → 互补滤波 → 原生姿态诊断`。
+后续确认校准/坐标、几何与轮符号后，再组成RobotState交给PID/LQR和真实FOC；现在不将诊断值冒充可控车体状态。
 
-只需 C++17 编译器和 CMake，无需 ESP-IDF 或电机硬件。
+## 通用接口，具体实现
+
+| 头文件（robot_core/include/robot） | 当前实现 |
+|---|---|
+| imu.hpp | Bmi160：识别、显式量程/ODR、采集与错误 |
+| attitude_filter.hpp | ComplementaryFilter：样本dt、重力初始化、间隔/无效值处理 |
+| controller.hpp | PidController、LqrController；启动时选择，无在线热切换 |
+| transport.hpp、line_protocol.hpp | UartTransport字节IO；传输无关的行命令解析 |
+
+不增加驱动工厂、注册表或Kalman占位类；滤波/控制不依赖寄存器、UART或ESP-IDF。
+
+## 主机运行
 
 ```sh
 cmake -S . -B build-host -DROBOT_HOST_BUILD=ON
 cmake --build build-host
 ctest --test-dir build-host --output-on-failure
+python3 tools/format.py --check
 ./build-host/robot_demo
 ```
 
-可以输入：
+主机演示仍可用status、acquire、drive、stop等命令检查业务行为；事件驱动，不是物理仿真。
 
-```text
-status
-arm
-acquire
-drive 0.2 0
-stop
-```
+## ESP32构建
 
-`arm` 返回 `rejected reason=not_ready`，因为默认控制器未配置、物理电机未就绪。
-`drive` 可以在待机状态验证目标写入，但不会驱动电机。
-`stop` 清零目标并释放驾驶权；后续驾驶需要重新 `acquire`。
-演示租约为 5 秒，需要周期发送驾驶指令；该数值不是实车参数建议。
-
-PC 演示按输入事件更新，不是定时物理仿真。租约在下一次事件或状态查询时重新评估。
-
-## 编译ESP32固件
-
-需要 ESP-IDF 5.5.x（最低 5.5.2），按本机安装位置激活 SDK。
+需要外部 ESP-IDF 5.5.x（最低5.5.2），固定esp_simplefoc 1.4.2，依赖锁入库；不引用相邻foc或本机绝对构建路径。
 
 ```sh
 . /path/to/esp-idf/export.sh
-idf.py -B build-esp32 set-target esp32
-idf.py -B build-esp32 build
-```
-
-实际烧录时再指定串口：
-
-```sh
-idf.py -B build-esp32 -p /dev/ttyUSB0 flash monitor
-```
-
-默认 UART0，115200、8N1，使用芯片默认 UART0 引脚。
-设备回显关闭；需要时开启终端本地回显。命令以 LF 或 CRLF 结束。
-启动日志后出现 `event demo=esp32 physical_outputs=disabled`。
-
-固件中应用任务定期更新模拟状态；UART RX/TX分离，慢速发送不阻塞应用或RX。
-`emergency`绕过普通队列/回复额度并撤销板级许可，本批锁存仅重启解除；不是已验证的硬件急停。
-初始构建使用 SDK 默认 Flash/分区设置，实物接入后需与板载 Flash 容量核对。
-
-## V4 只读诊断（默认关闭）
-
-```sh
 idf.py -B build-esp32 menuconfig
-# Balance robot first-stage bring-up → Read-only V4 BMI160 and AS5600 diagnostics
+# Balance robot V4：诊断输出、PID/LQR启动选择
 idf.py -B build-esp32 build
 ```
 
-GPIO12/六路PWM仍保持低，不创建FOC、电流/ADC或电机对象、不自动校准。
-启用后按V4接线读取BMI160和两个AS5600，约每秒输出`diag`，包含单位、成功读取时间、有效性和错误计数。
-BMI160是**原生传感器坐标，未校准、未融合**；AS5600是单圈原生角度，不是左右轮归一里程。
-数据不会注入模拟RobotState，`arm`仍拒绝。上板步骤和检查边界见[第一批接入指南](docs/v4-readonly-bringup.md)。
+固件始终初始化V4传感器、滤波与只读应用；诊断输出选项默认开启，只控制约1Hz的diag行，不切换成模拟。
+旧sdkconfig不会被defaults自动覆盖，需核对有效选项。没有自动烧录或自动电机校准。
+UART0 115200/8N1；正常运行期TX独占输出。emergency绕过普通队列/额度并锁存，本阶段仅重启解除。
+软件禁用不是硬件急停，关断电气延迟和失效安全仍需验证。
 
-## 后续推进
+## 文档
 
-先接入 BMI160、姿态估计和双 FOC，完成方向/时序验证，再整定 PID。
-Bluepad32、Wi-Fi 和手机蓝牙通过共用业务接口接入。
-LQR 需要离线物理模型与增益，当前零参考计算器不等于完整的车辆跟踪控制器。
+- [软件设计](docs/plans/2026-12-11-software-framework-design.md)：当前职责、接口、数据和所有权。
+- [实现清单](docs/implementation-status.md)：代码支持与实物验证的区别。
+- [V4只读接入](docs/v4-readonly-bringup.md)：接线、独立构建配置和上板检查。
+- [串口协议](docs/serial-protocol.md)、[开发指南](docs/development.md)、[验证记录](docs/validation.md)。
+
+下一步验证传感器识别/轴向/错误与禁用，确认校准、轮参数和原FOC有效配置后再接真实电机。
+LQR目前为四状态零纵向参考计算；卡尔曼、无线接入、移动参考和实车调参尚未实现。

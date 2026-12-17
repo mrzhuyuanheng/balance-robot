@@ -1,5 +1,6 @@
 add_executable(core_tests core_tests.cpp)
 target_link_libraries(core_tests PRIVATE robot_core)
+target_include_directories(core_tests PRIVATE ../tools/support)
 target_compile_options(core_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
 
 foreach(case ownership expiry invalid_input pid lqr allocation lifecycle fault timing
@@ -21,26 +22,45 @@ foreach(case latch dispatch)
     add_test(NAME safety.${case} COMMAND safety_tests ${case})
 endforeach()
 add_executable(sensor_tests sensor_tests.cpp)
-target_link_libraries(sensor_tests PRIVATE robot_core)
+target_link_libraries(sensor_tests PRIVATE robot_device_logic)
 target_compile_options(sensor_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
 foreach(case imu encoder freshness polling initialization isolated_failures)
     add_test(NAME sensor.${case} COMMAND sensor_tests ${case})
 endforeach()
 
 add_executable(queue_safety_tests queue_safety_tests.cpp)
-target_include_directories(queue_safety_tests BEFORE PRIVATE idf_stubs)
+target_include_directories(queue_safety_tests BEFORE PRIVATE idf_stubs ../components/robot_app/include)
 target_link_libraries(queue_safety_tests PRIVATE robot_core)
 target_compile_options(queue_safety_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
 add_test(NAME safety.queue_saturation COMMAND queue_safety_tests)
 
 add_executable(board_tests board_tests.cpp
-    ../components/board/readonly_board.cpp
+    ../components/robot_drivers/v4_board.cpp
     ../components/dengfoc_v4/src/board_config.c
     ../components/dengfoc_v4/src/dengfoc_v4.c)
 target_include_directories(board_tests BEFORE PRIVATE board_stubs
-    ../components/board/include ../components/dengfoc_v4/include)
+    ../components/robot_drivers/include ../components/dengfoc_v4/include)
 target_compile_features(board_tests PRIVATE c_std_11)
 target_compile_options(board_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
 foreach(case disabled shared_buses partial_failure initialization_failure)
     add_test(NAME board.${case} COMMAND board_tests ${case})
 endforeach()
+
+add_executable(filter_tests filter_tests.cpp)
+target_link_libraries(filter_tests PRIVATE robot_core)
+target_compile_options(filter_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+foreach(case startup variable_dt invalid estimator)
+    add_test(NAME filter.${case} COMMAND filter_tests ${case})
+endforeach()
+add_executable(line_protocol_tests line_protocol_tests.cpp)
+target_link_libraries(line_protocol_tests PRIVATE robot_core)
+target_compile_options(line_protocol_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+add_test(NAME protocol.transport_ingress COMMAND line_protocol_tests)
+add_executable(diagnostic_tests diagnostic_tests.cpp)
+target_link_libraries(diagnostic_tests PRIVATE robot_core)
+target_compile_options(diagnostic_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+add_test(NAME protocol.diagnostics COMMAND diagnostic_tests)
+add_executable(transport_tests transport_tests.cpp)
+target_link_libraries(transport_tests PRIVATE robot_core)
+target_compile_options(transport_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+add_test(NAME protocol.byte_transport COMMAND transport_tests)

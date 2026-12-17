@@ -1,5 +1,7 @@
 #include "robot/sensor_decode.hpp"
-#include "robot/readonly_sensors.hpp"
+#include "robot/sample_health.hpp"
+#include "robot/bmi160.hpp"
+#include "robot/as5600.hpp"
 #include <array>
 #include "test_support.hpp"
 #include <cstring>
@@ -49,54 +51,42 @@ void freshness()
     CHECK(health.failures == 1);
 }
 
-class Registers final : public SensorRegisters
+class Registers final : public RegisterIO
 {
 public:
     std::array<std::uint8_t, 256> regs{};
     bool fail = false;
     bool corrupt = false;
-    int fail_device = -1;
     int fail_register = -1;
-    TimeUs clock = 500;
     unsigned writes = 0;
+    TimeUs clock = 500;
 
     Registers()
     {
         regs[0] = 0xd1;
         regs[3] = 0x14;
         regs[0x1b] = 0xc0;
+        regs[0x0b] = 0x20;
     }
 
-    bool read(unsigned device, std::uint8_t reg, std::uint8_t *data, std::size_t size) override
+    bool read(std::uint8_t reg, std::uint8_t *data, std::size_t size) override
     {
-        if (fail || (static_cast<int>(device) == fail_device && reg == fail_register))
+        if (fail || reg == fail_register)
         {
             return false;
         }
-        if (device == 0)
+        for (std::size_t i = 0; i < size; ++i)
         {
-            for (std::size_t i = 0; i < size; ++i)
-            {
-                data[i] = regs[reg + i];
-            }
-            if (corrupt && reg == 0x40)
-            {
-                data[0] = 0;
-            }
+            data[i] = regs[reg + i];
         }
-        else if (reg == 0x0b)
+        if (corrupt && reg == 0x40)
         {
-            data[0] = 0x20;
-        }
-        else
-        {
-            data[0] = 0x08;
-            data[1] = 0;
+            data[0] = 0;
         }
         return true;
     }
 
-    bool write(unsigned, std::uint8_t reg, std::uint8_t value) override
+    bool write(std::uint8_t reg, std::uint8_t value) override
     {
         ++writes;
         if (fail)
@@ -117,85 +107,68 @@ public:
 
 void polling()
 {
-    Registers registers;
-    ReadonlySensors sensors(registers);
-    CHECK(sensors.initialize_imu());
-    sensors.poll();
-    CHECK(sensors.snapshot().imu_health.valid(505, 100));
-    CHECK(sensors.snapshot().encoders[0].health.valid(505, 100));
-    CHECK(sensors.snapshot().encoders[1].health.valid(505, 100));
-    const auto last = sensors.snapshot().imu_health.captured_us;
-    registers.regs[0x1b] = 0;
-    sensors.poll();
-    CHECK(sensors.snapshot().imu_health.captured_us == last);
-    registers.fail = true;
-    sensors.poll();
-    CHECK(!sensors.snapshot().imu.valid);
-    CHECK(sensors.snapshot().imu_health.captured_us == last);
-    CHECK(!sensors.snapshot().encoders[1].health.latest_ok);
-    registers.fail = false;
-    registers.regs[0x1b] = 0xc0;
-    sensors.poll();
-    CHECK(sensors.snapshot().imu_health.captured_us > last);
-    CHECK(sensors.snapshot().imu.valid);
-    // Reinitialization failure must invalidate previously valid IMU immediately.
-    registers.corrupt = true;
-    CHECK(!sensors.initialize_imu());
-    CHECK(!sensors.snapshot().imu_initialized);
-    CHECK(!sensors.snapshot().imu.valid);
-    CHECK(!sensors.snapshot().imu_health.latest_ok);
+    Registers r;
+    Bmi160 imu(r);
+    CHECK(imu.initialize());
+    const auto sample = imu.read();
+    CHECK(sample.valid && sample.captured_us == 500);
+    r.regs[0x1b] = 0;
+    CHECK(imu.read().captured_us == sample.captured_us);
+    r.fail = true;
+    CHECK(!imu.read().valid);
+    CHECK(imu.health().captured_us == 500);
+    r.fail = false;
+    r.regs[0x1b] = 0xc0;
+    CHECK(imu.read().valid);
+    CHECK(imu.health().captured_us > 500);
+    r.corrupt = true;
+    CHECK(!imu.initialize());
+    CHECK(!imu.initialized() && !imu.read().valid && !imu.health().latest_ok);
 }
 
 void initialization()
 {
-    Registers registers;
-    registers.regs[0] = 0;
-    ReadonlySensors sensors(registers);
-    CHECK(!sensors.initialize_imu());
-    CHECK(registers.writes == 0);
-    registers.regs[0] = 0xd1;
-    registers.regs[3] = 0;
-    CHECK(!sensors.initialize_imu());
-    registers.regs[3] = 0x14;
-    CHECK(sensors.initialize_imu());
-    CHECK(registers.regs[0x41] == 0x03);
-    CHECK(registers.regs[0x43] == 0x01);
+    Registers r;
+    Bmi160 imu(r);
+    r.regs[0] = 0;
+    CHECK(!imu.initialize() && r.writes == 0);
+    r.regs[0] = 0xd1;
+    r.regs[3] = 0;
+    CHECK(!imu.initialize());
+    r.regs[3] = 0x14;
+    CHECK(imu.initialize());
+    CHECK(r.regs[0x41] == 3 && r.regs[0x43] == 1);
 }
 
 void isolated_failures()
 {
-    Registers registers;
-    ReadonlySensors sensors(registers);
-    CHECK(sensors.initialize_imu());
-    sensors.poll();
-    const auto imu_time = sensors.snapshot().imu.captured_us;
-    const auto m0_time = sensors.snapshot().encoders[0].health.captured_us;
-    registers.fail_device = 1;
-    registers.fail_register = 0x0c;
-    sensors.poll();
-    CHECK(!sensors.snapshot().encoders[0].health.latest_ok);
-    CHECK(sensors.snapshot().encoders[0].health.captured_us == m0_time);
-    CHECK(sensors.snapshot().encoders[1].health.latest_ok);
-    CHECK(sensors.snapshot().imu.captured_us > imu_time);
-    registers.fail_device = 0;
-    const auto last = sensors.snapshot().imu.captured_us;
-    sensors.poll();
-    CHECK(!sensors.snapshot().imu.valid);
-    CHECK(sensors.snapshot().imu.captured_us == last);
-    CHECK(sensors.snapshot().encoders[0].health.latest_ok);
-    registers.fail_device = -1;
-    sensors.poll(); // Restore a genuinely successful sample before testing aging.
-    const auto recovered = sensors.snapshot().imu.captured_us;
-    CHECK(recovered > last);
-    CHECK(sensors.snapshot().imu_health.valid(recovered, 100000));
-    registers.regs[0x1b] = 0;
+    Registers r, e0, e1;
+    Bmi160 imu(r);
+    As5600 m0(e0), m1(e1);
+    CHECK(imu.initialize());
+    auto initial = imu.read();
+    const auto first = m0.read();
+    CHECK(first.valid && m1.read().valid);
+    e0.fail_register = 0x0c;
+    CHECK(!m0.read().valid && m0.health().captured_us == first.captured_us);
+    CHECK(m1.read().valid && imu.read().valid);
+    r.fail_register = 0x0c;
+    CHECK(!imu.read().valid && m1.read().valid);
+    r.fail_register = -1;
+    const auto recovered = imu.read();
+    CHECK(recovered.valid && recovered.captured_us > initial.captured_us);
+    r.regs[0x1b] = 0;
     for (unsigned i = 0; i < 10; ++i)
     {
-        sensors.poll();
+        CHECK(imu.read().captured_us == recovered.captured_us);
     }
-    CHECK(sensors.snapshot().imu.captured_us == recovered);
-    CHECK(sensors.snapshot().imu_health.latest_ok);
-    CHECK(!sensors.snapshot().imu_health.valid(recovered + 100000, 100000));
+    CHECK(imu.health().latest_ok);
+    CHECK(!imu.health().valid(recovered.captured_us + 100000, 100000));
+    e0.fail_register = -1;
+    e0.regs[0x0b] = 0x30;
+    CHECK(!m0.read().valid);
+    e0.regs[0x0b] = 0x20;
+    CHECK(m0.read().valid);
 }
 
 int main(int argc, char **argv)

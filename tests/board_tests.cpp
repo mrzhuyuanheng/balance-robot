@@ -1,4 +1,4 @@
-#include "robot/readonly_board.hpp"
+#include "robot/v4_board.hpp"
 #include "bsp/esp-bsp.h"
 #include "driver/gpio.h"
 #include "test_support.hpp"
@@ -104,7 +104,7 @@ void disabled()
 
 void shared_buses()
 {
-    robot::ReadonlyBoard board;
+    robot::V4Board board;
     CHECK(board.initialize_buses() == ESP_OK);
     CHECK(board.initialize_buses() == ESP_OK);
     CHECK(bus_calls == 2);
@@ -119,7 +119,7 @@ void shared_buses()
 
 void partial_failure()
 {
-    robot::ReadonlyBoard board;
+    robot::V4Board board;
     i2c_master_dev_handle_t device = nullptr;
     CHECK(board.add_device(0, 0x69, device) == ESP_ERR_INVALID_STATE);
     fail_port = 0;

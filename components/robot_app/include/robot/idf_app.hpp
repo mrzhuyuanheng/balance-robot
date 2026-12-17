@@ -2,6 +2,7 @@
 
 namespace robot
 {
-// Starts the synthetic demo and UART interface. Does not initialize motor GPIOs.
-void start_demo_app();
+// Start one V4 read-only hardware application and byte-protocol RX/TX tasks.
+// Driver outputs stay disabled; no motor calibration or real balancing.
+void start_app();
 } // namespace robot
