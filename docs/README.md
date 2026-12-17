@@ -23,3 +23,4 @@
 
 - [实时遥测与 PC 调试台](discussion/2026-12-17-telemetry-and-pc.md)：带宽预算、消息与时间约定、记录及控制边界。
 - [数字孪生与闭环仿真](discussion/2026-12-17-digital-twin.md)：商家网格、实车与仿真模式、MuJoCo 试验及待验证参数。
+- [Zephyr 适配初评](discussion/2026-12-17-zephyr-assessment.md)：交叉编译记录、复用范围、双轴 FOC 风险与迁移条件。
