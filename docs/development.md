@@ -5,7 +5,7 @@
 1. `main/app_main.cpp` → `components/robot_app/app.cpp`：唯一V4应用与硬件装配。
 2. `robot_core/include/robot/types.hpp`：SI数据和状态；`imu.hpp`、`attitude_filter.hpp`、`controller.hpp`、`transport.hpp`是替换边界。
 3. `robot_drivers/bmi160.cpp`、`as5600.cpp`：分别采集单设备；`i2c_register_io.cpp`做有界硬件传输。
-4. `robot_core/complementary_filter.cpp`与`state_estimator.cpp`：姿态/状态计算，与寄存器分离。
+4. `robot_core/loop_cadence.cpp`、`wheel_tracker.cpp`、`complementary_filter.cpp`与`state_estimator.cpp`：单所有者1kHz/200Hz分频节拍、单次读取编码器多圈展开/零速可归零轮速追踪与姿态/状态组合，与寄存器分离。
 5. `robot_core/pid_controller.cpp`、`lqr_controller.cpp`、`control_math.cpp`：策略和转矩分配。
 6. `robot_core/runtime.cpp`、`command_arbiter.cpp`：状态和驾驶权；应用任务是唯一所有者。
 7. `robot_core/line_protocol.cpp`、`protocol.cpp`、`diagnostic_protocol.cpp`：组行/解析/格式化。
@@ -49,7 +49,8 @@ idf.py -B build-esp32 build
 - LineProtocol/RequestSink：通信不写控制器/电机；新增来源需独立会话、结果路由与授权，不能多个消费者争抢UART结果队列。
 - RegisterIO：单设备端点，BSP拥有总线生命周期；不可同时另建原生AS5600读取者。
 
-真实MotorIO后端须区分prepare/calibrate/ready/enable，不能直接调用教学foc::run。
+真实MotorIO后端须区分CalibrationState（Unavailable/Idle/Running/Ready/Failed）、start_calibration(permit_generation)、disable与ready，不能直接调用教学foc::run。
+step_motor_lifecycle保证Standby与Fault始终调用disable关闭功率，calibrate可被disarm或emergency随时中止；Runtime要求正值max_tilt_rad并在超倾角时锁存Fault::Tilt。
 共享GPIO12由唯一板级许可控制，急停只能撤销；旧代次检查必须在实际enable处原子实施。
 
 

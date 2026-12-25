@@ -23,14 +23,22 @@ public:
     void tick(float dt_s, TimeUs now)
     {
         const auto state = estimator_.update(imu_.read(now), motors_.feedback(now));
-        motors_.write(runtime_.tick(state, motors_.ready(), dt_s, now));
+        step_motor_lifecycle(runtime_, motors_, state, dt_s, now, 0, false);
         motors_.service(now);
     }
 
     Result handle(const Request &request, TimeUs now)
     {
         auto result = runtime_.handle(request, now);
-        motors_.write(result.snapshot.motors);
+        if (result.snapshot.mode != Mode::Balancing && result.snapshot.mode != Mode::Calibrating)
+        {
+            motors_.write({});
+            motors_.disable();
+        }
+        else
+        {
+            motors_.write(result.snapshot.motors);
+        }
         return result;
     }
 

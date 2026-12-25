@@ -77,10 +77,15 @@ ParseResult parse_request(std::string_view line, CommandContext context)
         {
             std::string_view name;
             Action action;
-        } actions[] = {{"help", Action::Help},       {"status", Action::Status},
-                       {"acquire", Action::Acquire}, {"release", Action::Release},
-                       {"stop", Action::Stop},       {"arm", Action::Arm},
-                       {"disarm", Action::Disarm},   {"emergency", Action::Emergency},
+        } actions[] = {{"help", Action::Help},
+                       {"status", Action::Status},
+                       {"acquire", Action::Acquire},
+                       {"release", Action::Release},
+                       {"stop", Action::Stop},
+                       {"calibrate", Action::Calibrate},
+                       {"arm", Action::Arm},
+                       {"disarm", Action::Disarm},
+                       {"emergency", Action::Emergency},
                        {"reset", Action::Reset}};
 
         bool found = false;
@@ -103,8 +108,8 @@ ParseResult parse_request(std::string_view line, CommandContext context)
 
 const char *help_text()
 {
-    return "help | status | acquire | release | drive <m/s> <rad/s> | stop | arm | disarm | "
-           "emergency | reset\n"
+    return "help | status | acquire | release | drive <m/s> <rad/s> | stop | calibrate | arm | "
+           "disarm | emergency | reset\n"
            "Demo only: motors disabled. stop clears the driving lease; reacquire before drive.\n"
            "Send drive periodically to renew the lease. Enable local echo in your terminal.\n";
 }
@@ -117,6 +122,8 @@ const char *mode_name(Mode mode)
         return "boot";
     case Mode::Standby:
         return "standby";
+    case Mode::Calibrating:
+        return "calibrating";
     case Mode::Balancing:
         return "balancing";
     case Mode::Fault:
@@ -163,6 +170,10 @@ const char *fault_name(Fault fault)
         return "invalid_control";
     case Fault::Timing:
         return "timing";
+    case Fault::Tilt:
+        return "tilt";
+    case Fault::Calibration:
+        return "calibration";
     }
     return "unknown";
 }

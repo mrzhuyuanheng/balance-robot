@@ -35,12 +35,13 @@ idf.py -B build-v4-lqr -D SDKCONFIG=build-v4-lqr/sdkconfig \
 | 设备 | 总线 | 地址 | diag字段 |
 |---|---|---|---|
 | BMI160 | I²C0 SDA19/SCL18 | 0x69 | imu_endpoint、imu_init、imu_valid、accel_mps2、gyro_radps、imu_us、imu_errors |
-| M0 AS5600 | I²C0 | 0x36 | m0_endpoint、m0_valid、m0_rad、m0_status、m0_us、m0_errors |
-| M1 AS5600 | I²C1 SDA23/SCL5 | 0x36 | m1_endpoint、m1_valid、m1_rad、m1_status、m1_us、m1_errors |
+| M0 AS5600 | I²C0 | 0x36 | m0_endpoint、m0_valid、m0_rad、m0_radps、m0_status、m0_us、m0_errors |
+| M1 AS5600 | I²C1 SDA23/SCL5 | 0x36 | m1_endpoint、m1_valid、m1_rad、m1_radps、m1_status、m1_us、m1_errors |
 
 `buses`仅表示两条I²C总线创建成功；设备端点单独报告。I²C为400kHz，事务5ms超时、无重试。
-BMI160设置±2g、±1000°/s、100Hz；成功事务完成时间是接收时间，不是硬件同步采样时间。
-单圈AS5600角度不是展开轮角、轮速或左右轮方向。
+CPU0运行UART RX/TX，CPU1单一所有者任务运行1ms快环（双AS5600单次采集＋错峰50Hz磁场状态抽检＋WheelTracker多圈/轮速追踪）和5ms慢环（同线程串行采集BMI160＋姿态滤波）。
+BMI160设置±2g、±1000°/s、200Hz；成功事务完成时间是接收时间，不是硬件同步采样时间。
+WheelMountConfig和GeometryConfig保持未配置，单圈m0_rad/m1_rad与原生轮速m0_radps/m1_radps尚未映射为左右车轮方向。
 
 互补滤波输出`attitude_valid`、`roll_rad`、`pitch_rad`、`attitude_us`。使用实际样本dt，初始化基于重力方向。
 当前按小角度体轴近似融合；没有安装轴变换、静止零偏/中立倾角校准，也没有绝对yaw。Runtime仍收到invalid车体状态，diag不会被当成车辆状态。

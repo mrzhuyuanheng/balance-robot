@@ -4,7 +4,8 @@ target_include_directories(core_tests PRIVATE ../tools/support)
 target_compile_options(core_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
 
 foreach(case ownership expiry invalid_input pid lqr allocation lifecycle fault timing
-             balance_disconnect stop_and_arm invalid_control demo cadence)
+             balance_disconnect stop_and_arm invalid_control demo cadence tilt_safety
+             calibration_lifecycle calibration_abort)
     add_test(NAME core.${case} COMMAND core_tests ${case})
 endforeach()
 

@@ -1,7 +1,7 @@
 # 二轮平衡车软件设计
 
-更新：2026-12-15。目标硬件仅 DengFOC V4、BMI160、双 AS5600、2208直驱电机。
-当前：硬件只读诊断、互补姿态滤波和纯C++控制计算；没有真实电机输出或实车平衡验证。
+更新：2026-12-25。目标硬件仅 DengFOC V4、BMI160、双 AS5600、2208直驱电机。
+当前：硬件只读诊断、CPU1双速率单线程调度（1kHz快环/200Hz慢环）、编码器多圈展开与轮速追踪、互补姿态滤波、显式可中止校准与倾倒保护状态机；没有真实电机输出或实车平衡验证。
 本文件维护当前设计；完成情况以 `docs/implementation-status.md` 为准。历史方案见Git与discussion。
 
 ## 1. 结构：四个组件
@@ -26,7 +26,9 @@ main只调用start_app。小职责以文件分开，不再各建只有一两个�
 | controller.hpp / Controller | ready、reset、step(RobotState, MotionReference, dt) | 独立pid_controller.cpp和lqr_controller.cpp |
 | transport.hpp / ByteTransport | 有界read；完整帧write（TX可等待） | UartTransport；主机测试用MemoryTransport |
 | line_protocol.hpp / LineProtocol | 按字节组行/解析，提交RequestSink | 与UART/RTOS无关；可由其他传输复用 |
-| motors.hpp / MotorIO | ready、feedback、write、service | NullMotors无输出；真实FOC待接 |
+| motors.hpp / MotorIO | calibration_state、start_calibration、disable、ready、set_encoders、feedback、write、service | NullMotors无输出且Unavailable；真实FOC待接 |
+| wheel_tracker.hpp / WheelTracker | 单圈[0,2pi)多圈展开、零速可归零轮速滤波、漏采/跳变拒绝、双轮年龄与时间差校验 | core纯C++实现，单次读取喂给诊断/控制/未来FOC |
+| loop_cadence.hpp / LoopCadence | 单所有者快/慢环分频节拍与真实dt核算 | 1kHz快环+200Hz慢环，跨回退时钟自动重置 |
 
 不处处增加virtual：StateEstimator为一个具体状态组合器，板级为明确V4Board。
 RegisterIO仅表示一个设备的寄存器端点，不存在数字设备槽位/全局注册表。
@@ -34,8 +36,8 @@ Bmi160/As5600分别只了解自身寄存器；滤波不知道硬件，控制不�
 
 ## 3. 数据链与单位
 
-目标控制链为：BMI160 → 零偏/车体坐标 → 姿态滤波 → 状态组合（加轮反馈） → PID/LQR → 转矩分配 → FOC。
-**当前固件仅接通原生IMU→互补滤波→诊断快照；没有把诊断姿态注入车辆控制。**
+目标控制链为：BMI160 → 零偏/车体坐标 → 姿态滤波 → 状态组合（加WheelTracker归一轮反馈） → PID/LQR → 转矩分配 → FOC。
+**当前固件已接通单次1kHz双编码器采样→WheelTracker、200Hz原生IMU→互补滤波→StateEstimator，但WheelMountConfig与GeometryConfig保持configured=false，未将未校准原生数据当成有效可控RobotState。**
 
 使用m、s、rad、m/s²、rad/s、N·m、A、V；所有本地时间为单调微秒。
 ImuSample默认是传感器原生轴，成功事务完成后记录接收时间，不声称硬件同步采样时间。
@@ -47,9 +49,10 @@ RobotState必须是校准后车体坐标；位移m、速度m/s、俯仰rad及角
 ## 4. BMI160与滤波
 
 Bmi160仅通过借用的单设备RegisterIO访问I²C0/0x69。初始化检查chip ID、复位、PMU，显式设置并回读
-±2g、±1000°/s、100Hz和正常带宽；无自动零偏校准。read检查data-ready并读取数据块。
+±2g、±1000°/s、200Hz和正常带宽；无自动零偏校准。read检查data-ready并读取数据块。
 未就绪保留原成功时间；读错立即invalid并累计错误；初始化失败保持不可用。无无限重试。
-AS5600各在总线0/1的0x36，读取磁场状态和单圈角度，失败保留成功时间。
+AS5600各在总线0/1的0x36，启动及恢复后必检0x0B磁场状态，1kHz稳定运行期按错峰周期抽检0x0B并每拍读取0x0C双字节原始角度（避开200Hz BMI160同拍总线峰值），任何读取或磁场异常立即强制下一拍重检状态。
+同一颗AS5600每1ms仅通过RegisterIO读取一次，经WheelTracker完成多圈展开与一阶低通测速（停轮零增量正常衰减归零，避免上游SimpleFOC Sensor零速冻结缺陷），同时通过set_encoders供MotorIO复用，绝不二次建i2c_bus重复读取。
 
 ComplementaryFilter首次有效样本以重力倾角初始化；后续用样本时间差计算dt与alpha=tau/(tau+dt)。
 重复时间戳不积分；时间倒退、过大间隔、非有限输入、零重力向量与无效配置返回invalid，随后健康样本重建状态。
@@ -74,9 +77,12 @@ LQR保留四状态零纵向参考反馈；K需模型确定，不支持未实现�
 
 ## 6. 状态、安全与所有权
 
-Runtime保留Boot/Standby/Balancing/Fault、显式arm/disarm/reset、驾驶来源/会话/序号和过期撤权语义。
-状态失效、控制无效或时序异常关闭输出并锁存；stop是目标归零，disarm退出平衡，emergency撤销驱动。
-真实电机前仍需跌倒/电源/温度/过流策略、校准可中止与恢复许可，阈值实测确定。
+Runtime包含Boot/Standby/Calibrating/Balancing/Fault五种模式，支持显式calibrate/arm/disarm/reset、驾驶来源/会话/序号和过期撤权语义。
+Standby和Fault下step_motor_lifecycle强制调用MotorIO::disable关闭电机功率，禁止上电自动转轮校准。
+calibrate仅允许在Standby且后端非Unavailable时触发（NullMotors直接拒绝NotReady），携带当前门控代次启动非阻塞校准；校准期间可被disarm退回Standby或被emergency立即中止并锁存Fault::Emergency，校准失败锁存Fault::Calibration，校准完成后回到Standby保持输出关闭，等待直立且显式arm。
+RuntimeConfig要求显式配置正值max_tilt_rad：倒地超倾角时禁止arm/reset，Balancing期间一旦|pitch_rad|>max_tilt_rad立即清零输出、调用disable并锁存Fault::Tilt防飞车。
+状态失效、控制无效或时序异常关闭输出并锁存；stop是目标归零，disarm退出校准或平衡，emergency撤销驱动。
+真实电机前仍需电源/温度/过流策略与实测倾倒/门控阈值确定。
 
 应用任务独占驱动、滤波、控制和Runtime。通信只提交Request，或调用只撤销安全回调，不直接改Runtime/电机。
 EmergencyStop为原子只撤销锁存，无恢复/enable API；RX触发先撤销板级门控，再覆盖通知应用。
@@ -95,9 +101,10 @@ UART0目前唯一实现，115200/8N1。RX和TX分离，TX唯一普通运行期�
 emergency独立覆盖邮箱，只保证最后事件的回复。传输故障/断线不保证远端收到结果，客户端按id/超时处理。
 快照按值复制到覆盖邮箱，不让TX访问传感器或控制对象。协议/诊断格式化在core，可主机测试。
 
-硬件应用总是初始化BMI160/两编码器并按10ms诊断节奏轮询。ROBOT_V4_READONLY_DIAGNOSTICS只控制约1Hz输出，
-不是硬件/模拟切换，默认y；旧sdkconfig保留旧值，需menuconfig核对。成功时间与100ms显示年龄不代表实物安全阈值。
-I²C每事务设置5ms超时无重试；轮询超期主动让出tick、重排程，避免追赶挤占RX。FOC真实多速率调度仍待测量。
+UART RX/TX固定在CPU0，唯一控制所有者任务robot_app固定在CPU1，按1ms基准周期（1kHz快环+5分频200Hz慢环）运行。
+每1ms快环检查急停锁存、单次读取双AS5600、更新WheelTracker并服务MotorIO；每5ms慢环在同一线程串行读取I²C0上的BMI160、运行滤波/状态组合/请求处理与Runtime::tick，无需跨任务I²C锁。
+ROBOT_V4_READONLY_DIAGNOSTICS只控制约1Hz输出，不是硬件/模拟切换，默认y；旧sdkconfig保留旧值，需menuconfig核对。成功时间与100ms显示年龄不代表实物安全阈值。
+I²C每事务设置5ms超时无重试；轮询超期主动让出tick、重排程，避免追赶挤占系统。FOC真实电流环单步耗时仍待实机测量。
 
 运行监督每轮接收到无效RobotState、motors_ready=false。status显示不可用状态，不再显示合成健康姿态；arm拒绝。
 未来手柄/蓝牙/Wi-Fi只能复用Request边界，不在本轮实现；BTstack共存、授权和负载测试另行开展。

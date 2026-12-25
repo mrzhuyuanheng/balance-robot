@@ -24,7 +24,7 @@ void latch()
 void dispatch()
 {
     PidController controller({});
-    Runtime demo(controller, {{1000, 2, 3}, 1000, 0.1f, 1});
+    Runtime demo(controller, {{1000, 2, 3}, 1000, 0.1f, 1, 0.6f});
     demo.start();
     demo.tick({}, false, 0.01f, 100);
     Request request;

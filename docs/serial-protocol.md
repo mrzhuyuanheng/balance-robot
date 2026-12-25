@@ -15,10 +15,11 @@ UART0、115200、8N1，无流控。设备回显默认关闭，需要时启用终
 | release | 仅所有者可释放驾驶权并清零目标 |
 | drive `<speed_mps>` `<yaw_rate_radps>` | 更新目标，续租；要求已取得驾驶权 |
 | stop | 目标立即归零、撤销驾驶权，健康平衡继续 |
-| arm | 就绪时从待机申请进入平衡；清除旧驾驶目标 |
-| disarm | 退出平衡并禁用输出；不能绕过故障锁存 |
-| emergency | ESP32中独立撤销GPIO12许可并锁存，绕过普通队列/回复额度；不是硬件急停 |
-| reset | 普通核心故障恢复；本批ESP32软件emergency锁存不可reset，须重启 |
+| calibrate | 在待机态显式请求电机校准；NullMotors拒绝not_ready，校准完成后回standby保持输出关闭 |
+| arm | 就绪且倾角在max_tilt_rad内时从待机申请进入平衡；清除旧驾驶目标 |
+| disarm | 退出校准或平衡并禁用输出；不能绕过故障锁存 |
+| emergency | ESP32中独立撤销GPIO12许可并锁存，中止校准或平衡，绕过普通队列/回复额度；不是硬件急停 |
+| reset | 普通核心故障（如直立恢复后的tilt等）恢复至standby；本批ESP32软件emergency锁存不可reset，须重启 |
 
 速度单位m/s，偏航角速度rad/s。拒绝NaN、Inf、超范围和额外参数。
 V4诊断装配的两项目标上限均为零，取得驾驶权后发送 drive（包括 0 0）也会被拒绝；PID/LQR未配置，Runtime状态无效，motor ready恒false。测试夹具中的速度限制仅为合成值，不用于实车。租约5秒是本次串口会话管理时间。
@@ -72,7 +73,7 @@ UART发送阻塞不阻塞RX，但串口溢出丢字节、RX无法调度、CPU/�
 ## V4只读诊断
 
 BMI160、AS5600和互补滤波在V4固件启动时始终运行；CONFIG_ROBOT_V4_READONLY_DIAGNOSTICS仅控制是否约1Hz输出diag行，不是订阅命令。
-accel_mps2 / gyro_radps为原生轴；m0_rad/m1_rad为单圈角度；buses 仅表示两条总线创建成功。m0_endpoint/m1_endpoint 表示端点注册，不能证明编码器在线。当前 imu_endpoint 还包含 BMI160 初始化检查，失败时需同时排查端点与芯片配置。
+accel_mps2 / gyro_radps为原生轴（200Hz配置）；m0_rad/m1_rad为单圈角度，m0_radps/m1_radps为1kHz展开追踪的一阶低通轮速（rad/s，静止归零）；buses 仅表示两条总线创建成功。m0_endpoint/m1_endpoint 表示端点注册，不能证明编码器在线。当前 imu_endpoint 还包含 BMI160 初始化检查，失败时需同时排查端点与芯片配置。
 imu_us/m0_us/m1_us是最近成功事务完成时刻。
 *_valid结合本次读取成功与TX格式化时的年龄计算（100ms显示阈值，不是实车安全限值）。无data-ready不刷新时间。
 *_errors累计读取/初始化不可用次数，magnet status为0x20表示磁场有效。

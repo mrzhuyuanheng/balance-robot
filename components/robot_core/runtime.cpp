@@ -11,6 +11,17 @@ void Runtime::emergency(TimeUs now)
     handle(request, now);
 }
 
+bool Runtime::consume_calibration_request()
+{
+    if (!calibration_requested_ || state_.mode != Mode::Calibrating)
+    {
+        calibration_requested_ = false;
+        return false;
+    }
+    calibration_requested_ = false;
+    return true;
+}
+
 Result Runtime::handle_guarded(const Request &request, TimeUs now,
                                std::uint32_t submitted_generation, std::uint32_t generation,
                                bool latched)
@@ -48,7 +59,8 @@ bool Runtime::ready(TimeUs now) const
     return valid_state(state_.state) && state_.state.captured_us <= now &&
            now - state_.state.captured_us < config_.max_state_age_us && motors_ready_ &&
            timing_valid_ && controller_.ready() && std::isfinite(config_.wheel_torque_limit_nm) &&
-           config_.wheel_torque_limit_nm > 0;
+           config_.wheel_torque_limit_nm > 0 && std::isfinite(config_.max_tilt_rad) &&
+           config_.max_tilt_rad > 0 && std::fabs(state_.state.pitch_rad) <= config_.max_tilt_rad;
 }
 
 void Runtime::latch_fault(Fault fault)
@@ -56,6 +68,7 @@ void Runtime::latch_fault(Fault fault)
     state_.mode = Mode::Fault;
     state_.fault = fault;
     state_.motors = {};
+    calibration_requested_ = false;
     input_.clear();
     controller_.reset();
 }
@@ -98,6 +111,10 @@ Result Runtime::handle(const Request &request, TimeUs now)
     {
         reason = Reason::Faulted;
     }
+    else if (state_.mode == Mode::Calibrating && action != Action::Disarm)
+    {
+        reason = Reason::InvalidMode;
+    }
     else
     {
         switch (action)
@@ -110,6 +127,24 @@ Result Runtime::handle(const Request &request, TimeUs now)
             break;
         case Action::Drive:
             reason = input_.update(context, request.reference, now);
+            break;
+        case Action::Calibrate:
+            if (state_.mode != Mode::Standby)
+            {
+                reason = Reason::InvalidMode;
+            }
+            else if (calibration_ == CalibrationState::Unavailable)
+            {
+                reason = Reason::NotReady;
+            }
+            else
+            {
+                input_.clear();
+                controller_.reset();
+                state_.motors = {};
+                state_.mode = Mode::Calibrating;
+                calibration_requested_ = true;
+            }
             break;
         case Action::Arm:
             if (state_.mode != Mode::Standby)
@@ -128,6 +163,7 @@ Result Runtime::handle(const Request &request, TimeUs now)
             }
             break;
         case Action::Disarm:
+            calibration_requested_ = false;
             input_.clear();
             controller_.reset();
             state_.motors = {};
@@ -161,12 +197,40 @@ Result Runtime::handle(const Request &request, TimeUs now)
 
 MotorCommand Runtime::tick(const RobotState &state, bool motors_ready, float dt_s, TimeUs now)
 {
+    return tick(state, motors_ready, dt_s, now,
+                motors_ready ? CalibrationState::Ready : CalibrationState::Unavailable);
+}
+
+MotorCommand Runtime::tick(const RobotState &state, bool motors_ready, float dt_s, TimeUs now,
+                           CalibrationState calibration)
+{
     state_.state = state;
     state_.updated_us = now;
     motors_ready_ = motors_ready;
+    calibration_ = calibration;
     timing_valid_ = std::isfinite(dt_s) && std::isfinite(config_.max_tick_dt_s) && dt_s > 0 &&
                     dt_s <= config_.max_tick_dt_s;
     state_.reference = input_.reference(now);
+
+    if (state_.mode == Mode::Calibrating)
+    {
+        state_.motors = {};
+        if (!timing_valid_)
+        {
+            latch_fault(Fault::Timing);
+        }
+        else if (calibration == CalibrationState::Failed ||
+                 calibration == CalibrationState::Unavailable)
+        {
+            latch_fault(Fault::Calibration);
+        }
+        else if (calibration == CalibrationState::Ready && motors_ready)
+        {
+            controller_.reset();
+            state_.mode = Mode::Standby;
+        }
+        return state_.motors;
+    }
 
     if (state_.mode != Mode::Balancing)
     {
@@ -176,6 +240,11 @@ MotorCommand Runtime::tick(const RobotState &state, bool motors_ready, float dt_
     if (!timing_valid_)
     {
         latch_fault(Fault::Timing);
+    }
+    else if (valid_state(state) && std::isfinite(config_.max_tilt_rad) &&
+             config_.max_tilt_rad > 0 && std::fabs(state.pitch_rad) > config_.max_tilt_rad)
+    {
+        latch_fault(Fault::Tilt);
     }
     else if (!ready(now))
     {
@@ -191,6 +260,45 @@ MotorCommand Runtime::tick(const RobotState &state, bool motors_ready, float dt_
         }
     }
     return state_.motors;
+}
+
+MotorCommand step_motor_lifecycle(Runtime &runtime, MotorIO &motors, const RobotState &state,
+                                  float dt_s, TimeUs now, std::uint32_t permit_generation,
+                                  bool emergency_latched)
+{
+    if (emergency_latched)
+    {
+        motors.disable();
+        runtime.emergency(now);
+    }
+    if (runtime.consume_calibration_request())
+    {
+        if (!motors.start_calibration(permit_generation))
+        {
+            motors.disable();
+        }
+    }
+    const auto mode_before = runtime.snapshot(now).mode;
+    if (mode_before != Mode::Calibrating && mode_before != Mode::Balancing)
+    {
+        motors.disable();
+    }
+    const auto command = runtime.tick(state, motors.ready(), dt_s, now, motors.calibration_state());
+    const auto mode_after = runtime.snapshot(now).mode;
+    if (mode_after == Mode::Balancing && command.enabled)
+    {
+        motors.write(command);
+    }
+    else if (mode_after == Mode::Calibrating)
+    {
+        motors.write({});
+    }
+    else
+    {
+        motors.write({});
+        motors.disable();
+    }
+    return command;
 }
 
 Snapshot Runtime::snapshot(TimeUs now)

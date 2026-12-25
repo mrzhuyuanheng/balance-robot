@@ -26,11 +26,11 @@ void parsing()
     {
         const char *text;
         Action action;
-    } cases[] = {{"help", Action::Help},       {"status", Action::Status},
-                 {"acquire", Action::Acquire}, {"release", Action::Release},
-                 {"stop", Action::Stop},       {"arm", Action::Arm},
-                 {"disarm", Action::Disarm},   {"emergency", Action::Emergency},
-                 {"reset", Action::Reset}};
+    } cases[] = {
+        {"help", Action::Help},       {"status", Action::Status}, {"acquire", Action::Acquire},
+        {"release", Action::Release}, {"stop", Action::Stop},     {"calibrate", Action::Calibrate},
+        {"arm", Action::Arm},         {"disarm", Action::Disarm}, {"emergency", Action::Emergency},
+        {"reset", Action::Reset}};
 
     for (const auto &test : cases)
     {
@@ -38,6 +38,7 @@ void parsing()
         CHECK(parse_request(test.text, ctx()).request.action == test.action);
     }
     CHECK(std::strstr(help_text(), "drive") != nullptr);
+    CHECK(std::strstr(help_text(), "calibrate") != nullptr);
 }
 
 void malformed()
@@ -89,7 +90,7 @@ void overflow()
 void result()
 {
     PidController controller({});
-    Runtime runtime(controller, {{1000, 2, 3}, 1000, 0.1f, 1});
+    Runtime runtime(controller, {{1000, 2, 3}, 1000, 0.1f, 1, 0.6f});
     runtime.start();
     const auto parsed = parse_request("arm", ctx());
     CHECK(parsed.ok);
@@ -102,6 +103,9 @@ void result()
     CHECK(std::strstr(frame, "mode=standby") != nullptr);
     CHECK(std::strstr(frame, "output=disabled") != nullptr);
     CHECK(!format_result(result, frame, 3));
+    CHECK(std::strcmp(mode_name(Mode::Calibrating), "calibrating") == 0);
+    CHECK(std::strcmp(fault_name(Fault::Tilt), "tilt") == 0);
+    CHECK(std::strcmp(fault_name(Fault::Calibration), "calibration") == 0);
 }
 
 int main(int argc, char **argv)

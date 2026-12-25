@@ -20,6 +20,7 @@ enum class Mode
 {
     Boot,
     Standby,
+    Calibrating,
     Balancing,
     Fault
 };
@@ -29,7 +30,9 @@ enum class Fault
     Emergency,
     InvalidState,
     InvalidControl,
-    Timing
+    Timing,
+    Tilt,
+    Calibration
 };
 enum class Action
 {
@@ -39,6 +42,7 @@ enum class Action
     Release,
     Drive,
     Stop,
+    Calibrate,
     Arm,
     Disarm,
     Emergency,

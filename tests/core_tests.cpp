@@ -29,7 +29,7 @@ PidConfig gains()
 
 RuntimeConfig config()
 {
-    return {{1000, 2.0f, 3.0f}, 1000, 0.1f, 3.0f};
+    return {{1000, 2.0f, 3.0f}, 1000, 0.1f, 3.0f, 0.6f};
 }
 
 Request request(Action action, unsigned sequence = 1, TimeUs received = 100)
@@ -324,6 +324,191 @@ void cadence()
     CHECK(!invalid.step(200).run_slow && near(invalid.step(300).fast_dt_s, 0));
 }
 
+class FakeCalibratingMotors final : public MotorIO
+{
+public:
+    CalibrationState cal = CalibrationState::Idle;
+    std::uint32_t expected_generation = 0;
+    std::uint32_t started_generation = 0;
+    unsigned start_calls = 0;
+    unsigned disable_calls = 0;
+    MotorCommand last_command{};
+    bool fail_on_start = false;
+
+    CalibrationState calibration_state() const override
+    {
+        return cal;
+    }
+
+    bool start_calibration(std::uint32_t permit_generation) override
+    {
+        ++start_calls;
+        started_generation = permit_generation;
+        if (fail_on_start || permit_generation != expected_generation)
+        {
+            cal = CalibrationState::Failed;
+            return false;
+        }
+        cal = CalibrationState::Running;
+        return true;
+    }
+
+    void disable() override
+    {
+        ++disable_calls;
+        last_command = {};
+        if (cal == CalibrationState::Running)
+        {
+            cal = CalibrationState::Idle;
+        }
+    }
+
+    bool ready() const override
+    {
+        return cal == CalibrationState::Ready;
+    }
+
+    WheelFeedback feedback(TimeUs now) override
+    {
+        WheelFeedback fb;
+        fb.valid = true;
+        fb.captured_us = now;
+        return fb;
+    }
+
+    void write(MotorCommand command) override
+    {
+        last_command = command;
+    }
+
+    void service(TimeUs) override {}
+};
+
+void tilt_safety()
+{
+    PidController controller(gains());
+    // Zero max_tilt_rad refuses to arm.
+    Runtime no_tilt(controller, {{1000, 2.0f, 3.0f}, 1000, 0.1f, 3.0f, 0});
+    no_tilt.start();
+    no_tilt.tick(healthy(), true, 0.01f, 100);
+    CHECK(no_tilt.handle(request(Action::Arm), 100).reason == Reason::NotReady);
+
+    Runtime runtime(controller, config());
+    runtime.start();
+    // Robot lying flat on floor (1.0 rad > 0.6 rad limit) cannot arm.
+    auto fallen = healthy(100);
+    fallen.pitch_rad = 1.0f;
+    runtime.tick(fallen, true, 0.01f, 100);
+    CHECK(!runtime.snapshot(100).ready);
+    CHECK(runtime.handle(request(Action::Arm), 100).reason == Reason::NotReady);
+
+    // Upright robot arms and outputs torque.
+    runtime.tick(healthy(101), true, 0.01f, 101);
+    CHECK(runtime.handle(request(Action::Arm, 2, 101), 101).code == ResultCode::Applied);
+    CHECK(runtime.tick(healthy(102), true, 0.01f, 102).enabled);
+
+    // Exceeding max_tilt_rad during Balancing immediately cuts output and latches Fault::Tilt.
+    auto tipped = healthy(103);
+    tipped.pitch_rad = -0.65f;
+    const auto cut = runtime.tick(tipped, true, 0.01f, 103);
+    CHECK(!cut.enabled && near(cut.left_nm, 0) && near(cut.right_nm, 0));
+    CHECK(runtime.snapshot(103).mode == Mode::Fault);
+    CHECK(runtime.snapshot(103).fault == Fault::Tilt);
+
+    // Cannot reset while still lying down; recovers to Standby once upright again.
+    CHECK(runtime.handle(request(Action::Reset, 3, 103), 103).reason == Reason::NotReady);
+    runtime.tick(healthy(104), true, 0.01f, 104);
+    CHECK(runtime.handle(request(Action::Reset, 4, 104), 104).code == ResultCode::Applied);
+    CHECK(runtime.snapshot(104).mode == Mode::Standby);
+    CHECK(!runtime.snapshot(104).motors.enabled);
+}
+
+void calibration_lifecycle()
+{
+    PidController controller(gains());
+    Runtime runtime(controller, config());
+    runtime.start();
+
+    // NullMotors cannot calibrate: calibrate request is rejected honestly in Standby.
+    NullMotors null_motors;
+    step_motor_lifecycle(runtime, null_motors, healthy(100), 0.005f, 100, 1, false);
+    CHECK(runtime.handle(request(Action::Calibrate, 1, 100), 100).reason == Reason::NotReady);
+    CHECK(runtime.snapshot(100).mode == Mode::Standby);
+
+    // Prepared motor backend starts in Standby with power disabled (no auto-calibration).
+    FakeCalibratingMotors motors;
+    motors.expected_generation = 3;
+    step_motor_lifecycle(runtime, motors, healthy(105), 0.005f, 105, 3, false);
+    CHECK(motors.start_calls == 0 && motors.disable_calls > 0);
+    CHECK(runtime.handle(request(Action::Arm, 2, 105), 105).reason == Reason::NotReady);
+
+    // Explicit calibrate transitions Standby -> Calibrating and begins alignment under
+    // generation 3.
+    CHECK(runtime.handle(request(Action::Calibrate, 3, 105), 105).code == ResultCode::Applied);
+    CHECK(runtime.snapshot(105).mode == Mode::Calibrating);
+    step_motor_lifecycle(runtime, motors, healthy(110), 0.005f, 110, 3, false);
+    CHECK(motors.start_calls == 1 && motors.started_generation == 3);
+    CHECK(motors.cal == CalibrationState::Running);
+    CHECK(!motors.last_command.enabled);
+
+    // While calibrating, arm/drive/acquire are rejected with InvalidMode.
+    CHECK(runtime.handle(request(Action::Arm, 4, 110), 110).reason == Reason::InvalidMode);
+    CHECK(runtime.handle(request(Action::Acquire, 5, 110), 110).reason == Reason::InvalidMode);
+
+    // Completion returns safely to Standby with bridges disabled (never auto-jumps to Balancing).
+    motors.cal = CalibrationState::Ready;
+    const unsigned disables_before = motors.disable_calls;
+    step_motor_lifecycle(runtime, motors, healthy(115), 0.005f, 115, 3, false);
+    CHECK(runtime.snapshot(115).mode == Mode::Standby);
+    CHECK(motors.disable_calls > disables_before);
+    CHECK(!motors.last_command.enabled);
+
+    // Explicit arm now succeeds and enables balance torque.
+    CHECK(runtime.handle(request(Action::Arm, 6, 115), 115).code == ResultCode::Applied);
+    const auto cmd = step_motor_lifecycle(runtime, motors, healthy(120), 0.005f, 120, 3, false);
+    CHECK(cmd.enabled && motors.last_command.enabled);
+}
+
+void calibration_abort()
+{
+    PidController controller(gains());
+    Runtime runtime(controller, config());
+    runtime.start();
+    FakeCalibratingMotors motors;
+    motors.expected_generation = 1;
+    step_motor_lifecycle(runtime, motors, healthy(100), 0.005f, 100, 1, false);
+
+    // 1. Disarm mid-calibration aborts alignment back to Standby and disables motor power.
+    CHECK(runtime.handle(request(Action::Calibrate, 1, 100), 100).code == ResultCode::Applied);
+    step_motor_lifecycle(runtime, motors, healthy(105), 0.005f, 105, 1, false);
+    CHECK(motors.cal == CalibrationState::Running);
+    CHECK(runtime.handle(request(Action::Disarm, 2, 106), 106).code == ResultCode::Applied);
+    step_motor_lifecycle(runtime, motors, healthy(110), 0.005f, 110, 1, false);
+    CHECK(runtime.snapshot(110).mode == Mode::Standby);
+    CHECK(motors.cal == CalibrationState::Idle);
+
+    // 2. Hardware calibration failure latches Fault::Calibration and disables power.
+    CHECK(runtime.handle(request(Action::Calibrate, 3, 115), 115).code == ResultCode::Applied);
+    motors.fail_on_start = true;
+    step_motor_lifecycle(runtime, motors, healthy(120), 0.005f, 120, 1, false);
+    CHECK(runtime.snapshot(120).mode == Mode::Fault);
+    CHECK(runtime.snapshot(120).fault == Fault::Calibration);
+
+    // 3. Emergency latch mid-calibration aborts immediately and latches Fault::Emergency.
+    Runtime runtime2(controller, config());
+    runtime2.start();
+    FakeCalibratingMotors motors2;
+    motors2.expected_generation = 5;
+    step_motor_lifecycle(runtime2, motors2, healthy(200), 0.005f, 200, 5, false);
+    CHECK(runtime2.handle(request(Action::Calibrate, 1, 200), 200).code == ResultCode::Applied);
+    step_motor_lifecycle(runtime2, motors2, healthy(205), 0.005f, 205, 5, false);
+    CHECK(motors2.cal == CalibrationState::Running);
+    step_motor_lifecycle(runtime2, motors2, healthy(206), 0.005f, 206, 6, true);
+    CHECK(runtime2.snapshot(206).mode == Mode::Fault);
+    CHECK(runtime2.snapshot(206).fault == Fault::Emergency);
+    CHECK(motors2.cal == CalibrationState::Idle);
+}
+
 int main(int argc, char **argv)
 {
     CHECK(argc == 2);
@@ -345,7 +530,10 @@ int main(int argc, char **argv)
                  {"stop_and_arm", stop_and_arm},
                  {"invalid_control", invalid_control},
                  {"demo", demo},
-                 {"cadence", cadence}};
+                 {"cadence", cadence},
+                 {"tilt_safety", tilt_safety},
+                 {"calibration_lifecycle", calibration_lifecycle},
+                 {"calibration_abort", calibration_abort}};
 
     for (const auto &test : cases)
     {

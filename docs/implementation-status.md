@@ -1,30 +1,30 @@
 # 当前实现清单
 
-更新：2026-12-15。阶段：四组件V4诊断结构重构完成代码/构建验证，尚未上板；没有真实电机输出。
+更新：2026-12-25。阶段：完成CPU1双速率（1kHz/200Hz）调度、编码器多圈展开与测速追踪、显式可中止校准与倾倒断电保护状态机重构及构建验证；尚未上板，没有真实电机输出。
 
 | 能力 | 已实现 | 仍需完成 |
 |---|---|---|
-| 架构 | 4个组件：dengfoc_v4、robot_drivers、robot_core、robot_app；main只启动；模拟装配移出固件 | 继续按职责维护，不新增空设备框架 |
+| 架构与调度 | 4个组件；CPU0跑UART RX/TX，CPU1单所有者跑1kHz快环+200Hz慢环（LoopCadence），同线程串行访问I²C0无锁争用 | 上板实测真实双轴FOC接入后的最坏周期耗时 |
 | 通用IMU接口 | imu.hpp：initialize/read、SI样本、成功接收时间与valid | 其他IMU按需要实现，当前仅BMI160 |
-| BMI160 | Bmi160独立实现，ID/PMU/范围与ODR回读、采集、SI解码、错误/陈旧时间 | 实机识别、零偏、安装轴向、严格采样同步 |
-| 编码器 | As5600独立单圈采集、磁场状态和失败保留时间；不重复创建读取者 | 展开角、轮速滤波、左右符号与实机验证 |
+| BMI160 | Bmi160独立实现，ID/PMU/±2g、±1000°/s、200Hz与带宽回读、SI解码、错误/陈旧时间 | 实机识别、静止零偏校准、车体安装轴映射 |
+| 编码器与轮速 | As5600 1kHz单次读取＋错峰50Hz磁场状态抽检（异常立即重检）；core内AxisTracker/WheelTracker实现多圈展开、停轮零速归零滤波、漏采/跳变拒绝、双轮年龄与时间差校验，并经set_encoders供MotorIO复用 | 实测确认左右轮映射、正反转符号与有效滚动半径后开启WheelMountConfig/GeometryConfig |
 | 通用滤波接口 | AttitudeFilter/reset/update，独立Attitude输出 | 卡尔曼等实现待需要时新增，无占位类 |
-| 互补滤波 | 首次重力初始化、实际dt/tau系数、重复/倒退/间隔/非有限值处理；原生轴roll/pitch及角速度 | 车体校准、实测噪声/频率与参数；当前小角度近似，不是完整3D姿态 |
-| 状态组合 | 单一StateEstimator：配置半径后合并姿态和归一轮反馈，首次健康轮角作原点 | 固件未接校准/几何/轮符号，不生成可用于控制的RobotState |
-| 通用控制接口 | Controller/ready/reset/step，状态/参考→共同/差动转矩 | 实物参数/模型和完整控制验收 |
+| 互补滤波 | 首次重力初始化、实际dt/tau系数、重复/倒退/间隔/非有限值处理；原生轴roll/pitch及角速度 | 车体坐标/平衡零点校准、实测噪声与参数 |
+| 状态组合 | 单一StateEstimator接入200Hz慢环：配置半径后合并姿态和WheelTracker归一轮反馈 | 固件WheelMountConfig/GeometryConfig仍configured=false，不向Runtime注入未标定状态 |
+| 通用控制接口 | Controller/ready/reset/step，状态/参考→共同/差动转矩 | 在线调参请求、实物参数/模型和完整控制验收 |
 | PID | 独立实现速度PI→倾角、姿态PD→转矩、偏航P→差动 | 实车增益、目标斜坡、饱和反馈 |
 | LQR | 独立四状态零纵向参考反馈；menuconfig启动选择 | 物理模型/K、移动参考/积分扩展和实车验证 |
-| 电机 | MotorIO/NullMotors保持不变、永不就绪/输出 | 真实双FOC、电流、校准与Kt/Iq换算 |
-| 协议/传输 | ByteTransport、LineProtocol共用；UartTransport独立；读错误清半帧；SDK日志隔离 | 无线传输、实机突发/溢出与最大延迟测试 |
-| 软件禁用 | 独立于普通队列/额度，只撤销锁存/代次，应用拥有Fault | 硬件急停/看门狗、关断时序、校准可中止及恢复许可 |
-| 诊断 | 同份BMI160/AS5600快照＋互补姿态，约1Hz，原生坐标/未校准标记 | 高频曲线/日志和实际波形验证 |
+| 电机与校准生命周期 | MotorIO区分CalibrationState、start_calibration(generation)、disable、set_encoders；step_motor_lifecycle保证Standby/Fault关闭功率、显式calibrate可被disarm/emergency随时中止；NullMotors保持Unavailable永不输出 | 真实V4FocMotors双轴电流环、母线电压采样与Kt/Iq换算 |
+| 协议/传输 | ByteTransport、LineProtocol共用；新增calibrate命令及calibrating、tilt、calibration状态/故障输出；UartTransport独立；读错误清半帧；SDK日志隔离 | 在线调参命令、高频二进制遥测、无线传输与实机负载测试 |
+| 安全与倾倒保护 | RX独立旁路撤销GPIO12锁存/代次；Runtime要求正值max_tilt_rad，倒地禁止arm/reset，平衡超角立即切断输出并锁存Fault::Tilt | 实测倾倒角阈值、母线欠压保护、硬件急停/看门狗与关断时序 |
+| 诊断 | 同份BMI160/AS5600快照＋滤波轮速（m0_radps/m1_radps）＋互补姿态，约1Hz，原生坐标/未校准标记 | 高频曲线/日志和实际波形验证 |
 | 主机模拟 | 移到tools/support，仅主机演示和测试；不进固件 | 物理仿真/回放按需补充 |
 | 无线 | 仅保留来源类型/业务边界，无手柄、BLE、Wi-Fi实现 | 后续复用请求层接入，不在本轮扩大范围 |
 
 ## 运行边界
 
 - 固件始终运行V4硬件诊断，不再启动DemoRobot。BMI160/双AS5600总会初始化，诊断开关仅控制输出。
-- PID或LQR仍configured=false；NullMotors永不ready；Runtime接无效RobotState，arm仍拒绝。
+- PID或LQR、WheelMountConfig、GeometryConfig仍configured=false；max_tilt_rad与转矩上限仍为0；NullMotors保持Unavailable/永不ready；arm与calibrate在当前只读固件中均诚实拒绝NotReady。
 - 互补姿态是原生轴诊断估计，不等于已校准车体状态，不具有绝对yaw能力；没有真实平衡支持。
 - emergency先撤销GPIO12许可，再独立覆盖通知；应用锁存Fault。旧管理请求拒绝；本阶段reset不解除，须重启。
 - 软件禁用不是硬件急停；GPIO12电源衰减、启动绑带、CPU失效、串口丢字节和实时延迟未实测。

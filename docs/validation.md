@@ -137,3 +137,19 @@ idf.py -B build-esp32 build
 
 三种均未烧录。菜单干净默认诊断开启，但已有sdkconfig会覆盖默认值；验证差异见各构建目录下的 `config/sdkconfig.h`。
 独立审查复核UART错误清半帧和bus/endpoint状态分离，未发现相关路径新增问题。
+
+
+## 双速率调度、编码器追踪与校准/倾倒安全架构升级（2026-12-25；当前验证）
+
+- 调度与采样节拍：新增纯C++ `LoopCadence`，将UART RX/TX固定于CPU0、唯一控制所有者 `robot_app` 固定于CPU1（1ms快环 + 5分频200Hz慢环），同一线程串行访问I²C0消除BMI160与M0 AS5600并发争用；BMI160升至200Hz（`0x29`），AS5600在启动/恢复必检`0x0B`磁场状态并在稳定1kHz期间错峰50Hz抽检（避开200Hz慢环同拍），异常后下一拍立即强制重检。
+- 编码器单次读取与多圈/轮速追踪：新增纯C++ `AxisTracker` 与 `WheelTracker`，每拍单次读取AS5600喂给诊断、车轮追踪及 `MotorIO::set_encoders`；覆盖`0 ↔ 2π`跨零展开、停轮零增量正常衰减归零（消除上游SimpleFOC `Sensor::getVelocity()` 零速冻结缺陷）、漏采超间隔/大跳变拒绝、双轮最大年龄与跨轴时间戳差（skew）拒绝。
+- 校准与倾倒安全状态机：`RuntimeConfig` 新增 `max_tilt_rad`，倒地超角禁止arm/reset，平衡超角立即切断输出并锁存 `Fault::Tilt`；新增 `Mode::Calibrating`、`Action::Calibrate`、`Fault::Calibration`、`MotorIO` 校准/关断接口及 `step_motor_lifecycle`，确保Standby/Fault强制关闭功率，校准可随时被 `disarm` 或 `emergency` 中止，`NullMotors` 保持 `Unavailable` 诚实拒绝校准。
+- 验证结果：全部9项新增行为测试均先观察到RED失败再补齐实现转GREEN；主机CTest **47/47** 通过，`tools/format.py --check`、`git diff --check` 与 `robot_demo` 冒烟执行通过；ESP-IDF v5.5.4-1037-g1576525dac下三种ESP32配置均构建通过：
+
+| 配置 | 关键选项 | 镜像 |
+|---|---|---|
+| 本机默认sdkconfig (`build-esp32`) | PID；诊断串流因旧sdkconfig为关闭 | 0x3c570 |
+| 独立诊断PID (`build-v4-pid`) | 诊断开启，PID | 0x3c640 |
+| 独立诊断LQR (`build-v4-lqr`) | 诊断开启，LQR | 0x3c640 |
+
+未烧录、未连接开发板或电机；固件中 `WheelMountConfig`、`GeometryConfig`、PID/LQR增益与 `max_tilt_rad` 均保持未配置/`0`，`NullMotors` 保持禁用输出。

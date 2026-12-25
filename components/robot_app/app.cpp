@@ -32,7 +32,7 @@ constexpr unsigned m0_status_phase = 2; // Checks on 4,24,44... never colliding 
 constexpr unsigned m1_status_phase = 7;
 constexpr unsigned request_capacity = 4;
 constexpr unsigned reply_capacity = 8;
-constexpr RuntimeConfig diagnostic_runtime_config{{5000000, 0, 0}, 0, 0, 0};
+constexpr RuntimeConfig diagnostic_runtime_config{{5000000, 0, 0}, 0, 0, 0, 0};
 constexpr ComplementaryConfig diagnostic_filter_config{0.5f, 0.1f};
 // Diagnostic 1kHz encoder tracking parameters, not physical vehicle tuning constants.
 constexpr AxisTrackerConfig diagnostic_axis_config{0.015f, 0.05f, 2.0f};
@@ -78,8 +78,13 @@ public:
         diagnostics_.m1_endpoint_initialized = m1_endpoint;
     }
 
-    void service_fast(TimeUs now)
+    void service_fast(TimeUs now, bool emergency_latched)
     {
+        if (emergency_latched)
+        {
+            motors_.disable();
+            runtime_.emergency(now);
+        }
         // Single-source 1kHz encoder acquisition feeds diagnostics, wheel tracking and MotorIO.
         const auto m0 = m0_.read();
         const auto m1 = m1_.read();
@@ -93,7 +98,7 @@ public:
         motors_.service(now);
     }
 
-    void tick_slow(float dt_s, TimeUs now)
+    void tick_slow(float dt_s, TimeUs now, std::uint32_t permit_generation, bool emergency_latched)
     {
         // BMI160 shares I2C0 with M0 AS5600 and runs serially on this same CPU1 task.
         diagnostics_.imu = bmi160_.read();
@@ -107,7 +112,8 @@ public:
         const auto motor_fb = motors_.feedback(now);
         const auto wheel_fb = wheels_.feedback(now, motor_fb.left_iq_a, motor_fb.right_iq_a);
         const auto vehicle_state = estimator_.update(diagnostics_.attitude, wheel_fb);
-        motors_.write(runtime_.tick(vehicle_state, motors_.ready(), dt_s, now));
+        step_motor_lifecycle(runtime_, motors_, vehicle_state, dt_s, now, permit_generation,
+                             emergency_latched);
         diagnostics_.published_us = now_us();
     }
 
@@ -159,11 +165,7 @@ void application_task(void *)
         const auto now = now_us();
         const auto slice = cadence.step(now);
         auto &runtime = app.runtime();
-        if (emergency_stop.latched())
-        {
-            runtime.emergency(now);
-        }
-        app.service_fast(now);
+        app.service_fast(now, emergency_stop.latched());
         if (slice.run_slow)
         {
             Request emergency;
@@ -188,7 +190,8 @@ void application_task(void *)
                     std::abort();
                 }
             }
-            app.tick_slow(slice.slow_dt_s, now);
+            app.tick_slow(slice.slow_dt_s, now, emergency_stop.generation(),
+                          emergency_stop.latched());
 #if CONFIG_ROBOT_V4_READONLY_DIAGNOSTICS
             const auto published = app.diagnostics().published_us;
             if (published - last_diagnostic >= 1000000)

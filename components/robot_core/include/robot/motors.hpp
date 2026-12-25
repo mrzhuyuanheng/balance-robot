@@ -5,10 +5,33 @@
 namespace robot
 {
 
+enum class CalibrationState
+{
+    Unavailable, // Backend cannot drive or calibrate hardware (e.g. NullMotors).
+    Idle,        // Peripherals prepared with power off; awaiting explicit calibrate.
+    Running,     // Step-by-step alignment active; abortable on any tick.
+    Ready,       // Alignment complete; bridges remain disabled in Standby until armed.
+    Failed       // Alignment or board-gate permit failed.
+};
+
 class MotorIO
 {
 public:
     virtual ~MotorIO() = default;
+
+    virtual CalibrationState calibration_state() const
+    {
+        return ready() ? CalibrationState::Ready : CalibrationState::Unavailable;
+    }
+
+    virtual bool start_calibration(std::uint32_t permit_generation)
+    {
+        (void)permit_generation;
+        return false;
+    }
+
+    virtual void disable() {}
+
     virtual bool ready() const = 0;
 
     virtual void set_encoders(const EncoderSample &m0, const EncoderSample &m1)
