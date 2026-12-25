@@ -76,6 +76,14 @@ struct ImuSample
     bool valid = false;
 };
 
+struct EncoderSample
+{
+    float angle_rad = 0; // Native single-turn angle [0,2pi), not wheel odometry.
+    std::uint8_t magnet_status = 0;
+    TimeUs captured_us = 0;
+    bool valid = false;
+};
+
 struct WheelFeedback
 {
     float left_angle_rad = 0;

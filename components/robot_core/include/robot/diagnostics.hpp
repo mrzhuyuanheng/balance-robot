@@ -7,6 +7,7 @@ namespace robot
 struct WheelDiagnostic
 {
     float angle_rad = 0;
+    float speed_radps = 0;
     std::uint8_t magnet_status = 0;
     SampleHealth health;
 };

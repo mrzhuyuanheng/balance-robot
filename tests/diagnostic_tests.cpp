@@ -19,6 +19,7 @@ int main()
     char text[1024];
     CHECK(format_diagnostics(frame, 101, text, sizeof(text)));
     CHECK(std::strstr(text, "attitude_valid=1") && std::strstr(text, "pitch_rad=0.200000"));
+    CHECK(std::strstr(text, "m0_radps=0.0000") && std::strstr(text, "m1_radps=0.0000"));
     CHECK(std::strstr(text, "coordinates=native") && std::strstr(text, "filter=complementary"));
     CHECK(format_diagnostics(frame, 100100, text, sizeof(text)));
     CHECK(std::strstr(text, "attitude_valid=0") && std::strstr(text, "imu_valid=0"));

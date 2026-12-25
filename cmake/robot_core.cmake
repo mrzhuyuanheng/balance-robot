@@ -10,7 +10,8 @@ add_library(robot_core
     components/robot_core/state_estimator.cpp
     components/robot_core/line_protocol.cpp
     components/robot_core/diagnostic_protocol.cpp
-    components/robot_core/loop_cadence.cpp)
+    components/robot_core/loop_cadence.cpp
+    components/robot_core/wheel_tracker.cpp)
 target_include_directories(robot_core PUBLIC components/robot_core/include)
 target_compile_options(robot_core PRIVATE -Wall -Wextra -Wpedantic -Werror)
 

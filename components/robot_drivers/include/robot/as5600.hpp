@@ -4,14 +4,6 @@
 
 namespace robot
 {
-struct EncoderSample
-{
-    float angle_rad = 0; // Native single-turn angle [0,2pi), not wheel odometry.
-    std::uint8_t magnet_status = 0;
-    TimeUs captured_us = 0;
-    bool valid = false;
-};
-
 class As5600
 {
 public:

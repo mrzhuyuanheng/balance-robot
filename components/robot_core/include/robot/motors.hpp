@@ -10,6 +10,13 @@ class MotorIO
 public:
     virtual ~MotorIO() = default;
     virtual bool ready() const = 0;
+
+    virtual void set_encoders(const EncoderSample &m0, const EncoderSample &m1)
+    {
+        (void)m0;
+        (void)m1;
+    }
+
     virtual WheelFeedback feedback(TimeUs now) = 0;
     virtual void write(MotorCommand command) = 0;
     virtual void service(TimeUs now) = 0;

@@ -3,6 +3,8 @@
 #include "robot/loop_cadence.hpp"
 #include "robot/runtime.hpp"
 #include "robot/complementary_filter.hpp"
+#include "robot/state_estimator.hpp"
+#include "robot/wheel_tracker.hpp"
 #include "robot/pid_controller.hpp"
 #include "robot/lqr_controller.hpp"
 #include "robot/motors.hpp"
@@ -32,6 +34,8 @@ constexpr unsigned request_capacity = 4;
 constexpr unsigned reply_capacity = 8;
 constexpr RuntimeConfig diagnostic_runtime_config{{5000000, 0, 0}, 0, 0, 0};
 constexpr ComplementaryConfig diagnostic_filter_config{0.5f, 0.1f};
+// Diagnostic 1kHz encoder tracking parameters, not physical vehicle tuning constants.
+constexpr AxisTrackerConfig diagnostic_axis_config{0.015f, 0.05f, 2.0f};
 constexpr TimeUs display_max_age_us = 100000; // Display only, not vehicle safety.
 ConsoleChannels channels;
 EmergencyStop emergency_stop(revoke_board_outputs, nullptr);
@@ -55,7 +59,8 @@ public:
     Application()
         : runtime_(controller_, diagnostic_runtime_config), bmi160_(imu_io_),
           m0_(m0_io_, encoder_status_interval, m0_status_phase),
-          m1_(m1_io_, encoder_status_interval, m1_status_phase), filter_(diagnostic_filter_config)
+          m1_(m1_io_, encoder_status_interval, m1_status_phase), filter_(diagnostic_filter_config),
+          wheels_(diagnostic_axis_config, WheelMountConfig{}), estimator_(GeometryConfig{})
     {
     }
 
@@ -75,26 +80,34 @@ public:
 
     void service_fast(TimeUs now)
     {
-        // Single-source 1kHz encoder acquisition feeds diagnostics, wheel tracking and future FOC.
+        // Single-source 1kHz encoder acquisition feeds diagnostics, wheel tracking and MotorIO.
         const auto m0 = m0_.read();
         const auto m1 = m1_.read();
-        diagnostics_.encoders[0] = {m0.angle_rad, m0.magnet_status, m0_.health()};
-        diagnostics_.encoders[1] = {m1.angle_rad, m1.magnet_status, m1_.health()};
+        const auto tracked0 = wheels_.update_axis(0, m0);
+        const auto tracked1 = wheels_.update_axis(1, m1);
+        diagnostics_.encoders[0] = {m0.angle_rad, tracked0.speed_radps, m0.magnet_status,
+                                    m0_.health()};
+        diagnostics_.encoders[1] = {m1.angle_rad, tracked1.speed_radps, m1.magnet_status,
+                                    m1_.health()};
+        motors_.set_encoders(m0, m1);
         motors_.service(now);
     }
 
     void tick_slow(float dt_s, TimeUs now)
     {
-        // Calibration, geometry and wheel signs are not configured. Never feed
-        // a native diagnostic attitude to the vehicle controller as valid state.
         // BMI160 shares I2C0 with M0 AS5600 and runs serially on this same CPU1 task.
-        motors_.write(runtime_.tick({}, motors_.ready(), dt_s, now));
         diagnostics_.imu = bmi160_.read();
         diagnostics_.imu_initialized = bmi160_.initialized();
         diagnostics_.imu_health = bmi160_.health();
         auto filter_sample = diagnostics_.imu;
         filter_sample.valid = diagnostics_.imu_health.valid(now_us(), display_max_age_us);
         diagnostics_.attitude = filter_.update(filter_sample);
+        // WheelMountConfig and GeometryConfig remain configured=false until physical
+        // IMU frame, wheel signs and rolling radius are verified on hardware.
+        const auto motor_fb = motors_.feedback(now);
+        const auto wheel_fb = wheels_.feedback(now, motor_fb.left_iq_a, motor_fb.right_iq_a);
+        const auto vehicle_state = estimator_.update(diagnostics_.attitude, wheel_fb);
+        motors_.write(runtime_.tick(vehicle_state, motors_.ready(), dt_s, now));
         diagnostics_.published_us = now_us();
     }
 
@@ -124,6 +137,8 @@ private:
     As5600 m0_, m1_;
     // Diagnostic filter defaults, not a measured vehicle tuning profile.
     ComplementaryFilter filter_;
+    WheelTracker wheels_;
+    StateEstimator estimator_;
     DiagnosticFrame diagnostics_;
 };
 
