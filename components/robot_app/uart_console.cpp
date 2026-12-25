@@ -132,8 +132,11 @@ void receive_task(void *argument)
 
 void start_console(ConsoleChannels &channels)
 {
-    const auto tx = xTaskCreate(transmit_task, "robot_tx", 4096, &channels, 2, nullptr);
-    const auto rx = xTaskCreate(receive_task, "robot_rx", 4096, &channels, 4, nullptr);
+    // Pin serial tasks to CPU0 so CPU1 exclusively runs the 1kHz/200Hz control owner.
+    const auto tx =
+        xTaskCreatePinnedToCore(transmit_task, "robot_tx", 4096, &channels, 2, nullptr, 0);
+    const auto rx =
+        xTaskCreatePinnedToCore(receive_task, "robot_rx", 4096, &channels, 4, nullptr, 0);
     ESP_ERROR_CHECK(tx == pdPASS && rx == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
 }
 } // namespace robot

@@ -1,5 +1,6 @@
 #include "robot/pid_controller.hpp"
 #include "robot/lqr_controller.hpp"
+#include "robot/loop_cadence.hpp"
 #include "robot/runtime.hpp"
 #include "robot/demo_robot.hpp"
 #include "test_support.hpp"
@@ -275,6 +276,54 @@ void demo()
     CHECK(estimator.update(imu, wheels).captured_us == 50);
 }
 
+void cadence()
+{
+    LoopCadence loop(5);
+    loop.seed(1000);
+    for (unsigned i = 1; i <= 4; ++i)
+    {
+        const auto step = loop.step(1000 + i * 1000);
+        CHECK(!step.run_slow);
+        CHECK(near(step.fast_dt_s, 0.001f));
+        CHECK(near(step.slow_dt_s, 0));
+    }
+    const auto fifth = loop.step(6000);
+    CHECK(fifth.run_slow);
+    CHECK(near(fifth.fast_dt_s, 0.001f));
+    CHECK(near(fifth.slow_dt_s, 0.005f));
+
+    // Variable fast jitter accumulates into exact slow elapsed time.
+    CHECK(!loop.step(7200).run_slow);
+    CHECK(!loop.step(8100).run_slow);
+    CHECK(!loop.step(9050).run_slow);
+    CHECK(!loop.step(10000).run_slow);
+    const auto tenth = loop.step(11500);
+    CHECK(tenth.run_slow);
+    CHECK(near(tenth.fast_dt_s, 0.0015f));
+    CHECK(near(tenth.slow_dt_s, 0.0055f));
+
+    // Backwards clock resets phase instead of emitting negative dt.
+    const auto backwards = loop.step(9000);
+    CHECK(!backwards.run_slow);
+    CHECK(near(backwards.fast_dt_s, 0));
+    for (unsigned i = 1; i <= 4; ++i)
+    {
+        CHECK(!loop.step(9000 + i * 1000).run_slow);
+    }
+    CHECK(loop.step(14000).run_slow);
+
+    // Unseeded first call seeds timestamps and waits for a real interval.
+    LoopCadence unseeded(2);
+    CHECK(!unseeded.step(500).run_slow);
+    CHECK(!unseeded.step(1500).run_slow);
+    const auto second = unseeded.step(2500);
+    CHECK(second.run_slow && near(second.slow_dt_s, 0.002f));
+
+    LoopCadence invalid(0);
+    invalid.seed(100);
+    CHECK(!invalid.step(200).run_slow && near(invalid.step(300).fast_dt_s, 0));
+}
+
 int main(int argc, char **argv)
 {
     CHECK(argc == 2);
@@ -295,7 +344,8 @@ int main(int argc, char **argv)
                  {"balance_disconnect", balance_disconnect},
                  {"stop_and_arm", stop_and_arm},
                  {"invalid_control", invalid_control},
-                 {"demo", demo}};
+                 {"demo", demo},
+                 {"cadence", cadence}};
 
     for (const auto &test : cases)
     {

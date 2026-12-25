@@ -5,17 +5,48 @@ namespace robot
 {
 EncoderSample As5600::read()
 {
-    std::uint8_t status = 0;
-    std::uint8_t data[2] = {};
-    if (!io_.read(0x0b, &status, 1))
+    if (!status_verified_ || reads_until_status_ == 0)
     {
-        health_.failure();
-        sample_.valid = false;
-        return sample_;
+        std::uint8_t status = 0;
+        if (!io_.read(0x0b, &status, 1))
+        {
+            status_verified_ = false;
+            health_.failure();
+            sample_.valid = false;
+            return sample_;
+        }
+        sample_.magnet_status = status;
+        if (!as5600_magnet_ok(status))
+        {
+            status_verified_ = false;
+            health_.failure();
+            sample_.valid = false;
+            return sample_;
+        }
+        status_verified_ = true;
+        if (status_interval_ <= 1)
+        {
+            reads_until_status_ = 0;
+        }
+        else if (!phase_seeded_)
+        {
+            reads_until_status_ = initial_phase_ % status_interval_;
+            phase_seeded_ = true;
+        }
+        else
+        {
+            reads_until_status_ = status_interval_ - 1;
+        }
     }
-    sample_.magnet_status = status;
-    if (!as5600_magnet_ok(status) || !io_.read(0x0c, data, sizeof(data)))
+    else
     {
+        --reads_until_status_;
+    }
+
+    std::uint8_t data[2] = {};
+    if (!io_.read(0x0c, data, sizeof(data)))
+    {
+        status_verified_ = false;
         health_.failure();
         sample_.valid = false;
         return sample_;

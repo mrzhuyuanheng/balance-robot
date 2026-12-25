@@ -39,9 +39,9 @@ bool Bmi160::configure()
         return false;
     }
     io_.wait_ms(100);
-    // ACC_CONF: normal bandwidth, 100Hz; +/-2g. GYR_CONF: normal, 100Hz;
+    // ACC_CONF: normal bandwidth, 200Hz; +/-2g. GYR_CONF: normal, 200Hz;
     // GYR_RANGE: +/-1000 deg/s. No auto-calibration commands are issued.
-    const std::uint8_t config[] = {0x28, 0x03, 0x28, 0x01};
+    const std::uint8_t config[] = {0x29, 0x03, 0x29, 0x01};
     for (unsigned i = 0; i < sizeof(config); ++i)
     {
         if (!io_.write(0x40 + i, config[i]))

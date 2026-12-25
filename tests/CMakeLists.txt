@@ -4,7 +4,7 @@ target_include_directories(core_tests PRIVATE ../tools/support)
 target_compile_options(core_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
 
 foreach(case ownership expiry invalid_input pid lqr allocation lifecycle fault timing
-             balance_disconnect stop_and_arm invalid_control demo)
+             balance_disconnect stop_and_arm invalid_control demo cadence)
     add_test(NAME core.${case} COMMAND core_tests ${case})
 endforeach()
 
@@ -24,7 +24,7 @@ endforeach()
 add_executable(sensor_tests sensor_tests.cpp)
 target_link_libraries(sensor_tests PRIVATE robot_device_logic)
 target_compile_options(sensor_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
-foreach(case imu encoder freshness polling initialization isolated_failures)
+foreach(case imu encoder freshness polling initialization isolated_failures decimated_status)
     add_test(NAME sensor.${case} COMMAND sensor_tests ${case})
 endforeach()
 

@@ -59,6 +59,8 @@ public:
     bool corrupt = false;
     int fail_register = -1;
     unsigned writes = 0;
+    unsigned status_reads = 0;
+    unsigned angle_reads = 0;
     TimeUs clock = 500;
 
     Registers()
@@ -71,6 +73,14 @@ public:
 
     bool read(std::uint8_t reg, std::uint8_t *data, std::size_t size) override
     {
+        if (reg == 0x0b)
+        {
+            ++status_reads;
+        }
+        if (reg == 0x0c)
+        {
+            ++angle_reads;
+        }
         if (fail || reg == fail_register)
         {
             return false;
@@ -137,6 +147,7 @@ void initialization()
     CHECK(!imu.initialize());
     r.regs[3] = 0x14;
     CHECK(imu.initialize());
+    CHECK(r.regs[0x40] == 0x29 && r.regs[0x42] == 0x29);
     CHECK(r.regs[0x41] == 3 && r.regs[0x43] == 1);
 }
 
@@ -171,6 +182,39 @@ void isolated_failures()
     CHECK(m0.read().valid);
 }
 
+void decimated_status()
+{
+    // Interval=20, initial_phase=2 checks magnet status on ticks 1, 4, 24, 44...
+    // so 1kHz M0 status checks never collide with 200Hz BMI160 ticks (5, 10, 15, 20...).
+    Registers r;
+    r.regs[0x0c] = 0x04;
+    As5600 encoder(r, 20, 2);
+    for (unsigned tick = 1; tick <= 45; ++tick)
+    {
+        const unsigned before = r.status_reads;
+        CHECK(encoder.read().valid);
+        const bool checked = r.status_reads > before;
+        if (tick % 5 == 0)
+        {
+            CHECK(!checked);
+        }
+        if (tick == 1 || tick == 4 || tick == 24 || tick == 44)
+        {
+            CHECK(checked);
+        }
+    }
+    CHECK(r.angle_reads == 45);
+    CHECK(r.status_reads == 4);
+
+    // Any angle read failure forces immediate magnet status re-verification on recovery.
+    r.fail_register = 0x0c;
+    CHECK(!encoder.read().valid);
+    r.fail_register = -1;
+    const unsigned before_recovery = r.status_reads;
+    CHECK(encoder.read().valid);
+    CHECK(r.status_reads == before_recovery + 1);
+}
+
 int main(int argc, char **argv)
 {
     CHECK(argc == 2);
@@ -197,6 +241,10 @@ int main(int argc, char **argv)
     else if (std::strcmp(argv[1], "initialization") == 0)
     {
         initialization();
+    }
+    else if (std::strcmp(argv[1], "decimated_status") == 0)
+    {
+        decimated_status();
     }
     else
     {

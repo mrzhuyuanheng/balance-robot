@@ -1,5 +1,6 @@
 #include "robot/idf_app.hpp"
 #include "robot/idf_channels.hpp"
+#include "robot/loop_cadence.hpp"
 #include "robot/runtime.hpp"
 #include "robot/complementary_filter.hpp"
 #include "robot/pid_controller.hpp"
@@ -22,7 +23,11 @@ namespace robot
 {
 namespace
 {
-constexpr unsigned period_ms = 10; // Diagnostic polling, not a tuned FOC/control period.
+constexpr unsigned fast_period_ms = 1; // 1kHz inner encoder/FOC slice on CPU1.
+constexpr unsigned slow_divider = 5;   // 200Hz outer IMU/attitude/balance slice.
+constexpr unsigned encoder_status_interval = 20;
+constexpr unsigned m0_status_phase = 2; // Checks on 4,24,44... never colliding with 5,10,15...
+constexpr unsigned m1_status_phase = 7;
 constexpr unsigned request_capacity = 4;
 constexpr unsigned reply_capacity = 8;
 constexpr RuntimeConfig diagnostic_runtime_config{{5000000, 0, 0}, 0, 0, 0};
@@ -48,8 +53,9 @@ class Application
 {
 public:
     Application()
-        : runtime_(controller_, diagnostic_runtime_config), bmi160_(imu_io_), m0_(m0_io_),
-          m1_(m1_io_), filter_(diagnostic_filter_config)
+        : runtime_(controller_, diagnostic_runtime_config), bmi160_(imu_io_),
+          m0_(m0_io_, encoder_status_interval, m0_status_phase),
+          m1_(m1_io_, encoder_status_interval, m1_status_phase), filter_(diagnostic_filter_config)
     {
     }
 
@@ -67,10 +73,21 @@ public:
         diagnostics_.m1_endpoint_initialized = m1_endpoint;
     }
 
-    void tick(float dt_s, TimeUs now)
+    void service_fast(TimeUs now)
+    {
+        // Single-source 1kHz encoder acquisition feeds diagnostics, wheel tracking and future FOC.
+        const auto m0 = m0_.read();
+        const auto m1 = m1_.read();
+        diagnostics_.encoders[0] = {m0.angle_rad, m0.magnet_status, m0_.health()};
+        diagnostics_.encoders[1] = {m1.angle_rad, m1.magnet_status, m1_.health()};
+        motors_.service(now);
+    }
+
+    void tick_slow(float dt_s, TimeUs now)
     {
         // Calibration, geometry and wheel signs are not configured. Never feed
         // a native diagnostic attitude to the vehicle controller as valid state.
+        // BMI160 shares I2C0 with M0 AS5600 and runs serially on this same CPU1 task.
         motors_.write(runtime_.tick({}, motors_.ready(), dt_s, now));
         diagnostics_.imu = bmi160_.read();
         diagnostics_.imu_initialized = bmi160_.initialized();
@@ -78,12 +95,7 @@ public:
         auto filter_sample = diagnostics_.imu;
         filter_sample.valid = diagnostics_.imu_health.valid(now_us(), display_max_age_us);
         diagnostics_.attitude = filter_.update(filter_sample);
-        const auto m0 = m0_.read();
-        const auto m1 = m1_.read();
-        diagnostics_.encoders[0] = {m0.angle_rad, m0.magnet_status, m0_.health()};
-        diagnostics_.encoders[1] = {m1.angle_rad, m1.magnet_status, m1_.health()};
         diagnostics_.published_us = now_us();
-        motors_.service(now);
     }
 
     Runtime &runtime()
@@ -124,53 +136,57 @@ void application_task(void *)
     Application app;
     app.initialize();
     auto wake = xTaskGetTickCount();
-    TimeUs previous = now_us();
+    LoopCadence cadence(slow_divider);
+    cadence.seed(now_us());
     TimeUs last_diagnostic = 0;
     while (true)
     {
         const auto now = now_us();
-        const float dt_s = static_cast<float>(now - previous) * 1e-6f;
-        previous = now;
+        const auto slice = cadence.step(now);
         auto &runtime = app.runtime();
         if (emergency_stop.latched())
         {
             runtime.emergency(now);
         }
-        Request emergency;
-        if (xQueueReceive(channels.emergency_request, &emergency, 0) == pdTRUE)
+        app.service_fast(now);
+        if (slice.run_slow)
         {
-            const CommandReply reply{runtime.handle(emergency, now), Action::Emergency};
-            xQueueOverwrite(channels.emergency_reply, &reply);
-        }
-        for (unsigned i = 0; i < request_capacity; ++i)
-        {
-            QueuedRequest queued;
-            if (xQueueReceive(channels.requests, &queued, 0) != pdTRUE)
+            Request emergency;
+            if (xQueueReceive(channels.emergency_request, &emergency, 0) == pdTRUE)
             {
-                break;
+                const CommandReply reply{runtime.handle(emergency, now), Action::Emergency};
+                xQueueOverwrite(channels.emergency_reply, &reply);
             }
-            const CommandReply reply{
-                runtime.handle_guarded(queued.request, now_us(), queued.generation,
-                                       emergency_stop.generation(), emergency_stop.latched()),
-                queued.request.action};
-            if (xQueueSend(channels.replies, &reply, 0) != pdTRUE)
+            for (unsigned i = 0; i < request_capacity; ++i)
             {
-                std::abort();
+                QueuedRequest queued;
+                if (xQueueReceive(channels.requests, &queued, 0) != pdTRUE)
+                {
+                    break;
+                }
+                const CommandReply reply{
+                    runtime.handle_guarded(queued.request, now_us(), queued.generation,
+                                           emergency_stop.generation(), emergency_stop.latched()),
+                    queued.request.action};
+                if (xQueueSend(channels.replies, &reply, 0) != pdTRUE)
+                {
+                    std::abort();
+                }
             }
-        }
-        app.tick(dt_s, now);
+            app.tick_slow(slice.slow_dt_s, now);
 #if CONFIG_ROBOT_V4_READONLY_DIAGNOSTICS
-        const auto published = app.diagnostics().published_us;
-        if (published - last_diagnostic >= 1000000)
-        {
-            xQueueOverwrite(channels.diagnostics, &app.diagnostics());
-            last_diagnostic = published;
-        }
+            const auto published = app.diagnostics().published_us;
+            if (published - last_diagnostic >= 1000000)
+            {
+                xQueueOverwrite(channels.diagnostics, &app.diagnostics());
+                last_diagnostic = published;
+            }
 #else
-        (void)last_diagnostic;
+            (void)last_diagnostic;
 #endif
+        }
         // A bus failure must not create high-priority catch-up loops starving RX.
-        if (xTaskDelayUntil(&wake, pdMS_TO_TICKS(period_ms)) == pdFALSE)
+        if (xTaskDelayUntil(&wake, pdMS_TO_TICKS(fast_period_ms)) == pdFALSE)
         {
             vTaskDelay(1);
             wake = xTaskGetTickCount();
@@ -200,7 +216,8 @@ void start_app()
                         : ESP_ERR_NO_MEM);
     ESP_ERROR_CHECK(uart.initialize() ? ESP_OK : ESP_FAIL);
     start_console(channels);
-    const auto created = xTaskCreate(application_task, "robot_app", 6144, nullptr, 8, nullptr);
+    const auto created =
+        xTaskCreatePinnedToCore(application_task, "robot_app", 6144, nullptr, 8, nullptr, 1);
     ESP_ERROR_CHECK(created == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
 }
 } // namespace robot
