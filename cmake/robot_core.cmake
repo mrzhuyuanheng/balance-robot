@@ -29,3 +29,14 @@ add_executable(robot_demo tools/host_demo.cpp)
 target_include_directories(robot_demo PRIVATE tools/support)
 target_link_libraries(robot_demo PRIVATE robot_core)
 target_compile_options(robot_demo PRIVATE -Wall -Wextra -Wpedantic -Werror)
+
+add_library(robot_sim
+    simulation/balance_plant.cpp
+    simulation/sitl_harness.cpp)
+target_include_directories(robot_sim PUBLIC simulation)
+target_link_libraries(robot_sim PUBLIC robot_core)
+target_compile_options(robot_sim PRIVATE -Wall -Wextra -Wpedantic -Werror)
+
+add_executable(robot_sitl simulation/sitl_main.cpp)
+target_link_libraries(robot_sitl PRIVATE robot_sim)
+target_compile_options(robot_sitl PRIVATE -Wall -Wextra -Wpedantic -Werror)

@@ -16,7 +16,7 @@ if not formatter:
 root = Path(__file__).resolve().parents[1]
 files = sorted(
     str(path)
-    for directory in ("main", "components", "tests", "tools")
+    for directory in ("main", "components", "simulation", "tests", "tools")
     for path in (root / directory).rglob("*")
     if path.suffix in (".cpp", ".hpp", ".h")
     and "dengfoc_v4" not in path.parts

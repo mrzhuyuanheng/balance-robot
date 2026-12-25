@@ -12,13 +12,13 @@
 | 互补滤波 | 首次重力初始化、实际dt/tau系数、重复/倒退/间隔/非有限值处理；原生轴roll/pitch及角速度 | 车体坐标/平衡零点校准、实测噪声与参数 |
 | 状态组合 | 单一StateEstimator接入200Hz慢环：配置半径后合并姿态和WheelTracker归一轮反馈 | 固件WheelMountConfig/GeometryConfig仍configured=false，不向Runtime注入未标定状态 |
 | 通用控制与在线调参 | Controller/ready/reset/step/set_parameter；Standby态通过Request `set <param> <val>` 安全更新PID/LQR增益、倾角/转矩上限与平衡零点 | 实物参数/模型辨识和完整控制验收 |
-| PID | 独立实现速度PI→倾角、姿态PD→转矩、偏航P→差动 | 实车增益、目标斜坡、饱和反馈 |
-| LQR | 独立四状态零纵向参考反馈；menuconfig启动选择 | 物理模型/K、移动参考/积分扩展和实车验证 |
+| PID | 独立实现速度PI→目标前倾角、姿态PD→前进救车转矩、偏航P→差动；5项增益统一非负并通过SITL闭环验证 | 实车增益整定、目标斜坡、饱和反馈 |
+| LQR | 独立四状态零纵向参考反馈；simulation提供200Hz Joseph-DARE离线增益求解与闭环回归测试 | 实车物理参数辨识、移动参考/积分扩展和实车验证 |
 | 电机与校准生命周期 | MotorIO区分CalibrationState、start_calibration(generation)、disable、set_encoders；step_motor_lifecycle保证Standby/Fault关闭功率、显式calibrate可被disarm/emergency随时中止；NullMotors保持Unavailable永不输出 | 真实V4FocMotors双轴电流环、母线电压采样与Kt/Iq换算 |
 | 协议/传输 | ByteTransport、LineProtocol共用；新增calibrate命令及calibrating、tilt、calibration状态/故障输出；UartTransport独立；读错误清半帧；SDK日志隔离 | 在线调参命令、高频二进制遥测、无线传输与实机负载测试 |
 | 安全与倾倒保护 | RX独立旁路撤销GPIO12锁存/代次；Runtime要求正值max_tilt_rad，倒地禁止arm/reset，平衡超角立即切断输出并锁存Fault::Tilt | 实测倾倒角阈值、母线欠压保护、硬件急停/看门狗与关断时序 |
 | 诊断 | 同份BMI160/AS5600快照＋滤波轮速（m0_radps/m1_radps）＋互补姿态，约1Hz，原生坐标/未校准标记 | 高频曲线/日志和实际波形验证 |
-| 主机模拟 | 移到tools/support，仅主机演示和测试；不进固件 | 物理仿真/回放按需补充 |
+| 主机模拟与SITL | tools/support提供命令流演示；simulation提供纯C++17二轮倒立摆非线性动力学、虚拟6轴IMU/12-bit编码器与1kHz/200Hz闭环SITL（robot_sitl＋5项CTest），不进固件 | 实车采集数据回放与模型参数辨识 |
 | 无线 | 仅保留来源类型/业务边界，无手柄、BLE、Wi-Fi实现 | 后续复用请求层接入，不在本轮扩大范围 |
 
 ## 运行边界

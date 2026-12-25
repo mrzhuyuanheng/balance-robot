@@ -22,6 +22,7 @@ cmake --build build-host
 ctest --test-dir build-host --output-on-failure
 python3 tools/format.py --check
 ./build-host/robot_demo
+./build-host/robot_sitl
 ```
 
 主机编译真实core和设备寄存器逻辑；IDF设备传输由替身隔离。模拟演示按输入事件推进，不是物理实时仿真。

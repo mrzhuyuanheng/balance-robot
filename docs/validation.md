@@ -154,3 +154,10 @@ idf.py -B build-esp32 build
 | 独立诊断LQR (`build-v4-lqr`) | 诊断开启，LQR | 0x3d2b0 |
 
 未烧录、未连接开发板或电机；固件中 `ImuMountConfig`、`WheelMountConfig`、`GeometryConfig`、PID/LQR增益与 `max_tilt_rad` 启动默认均保持未配置/`0`，`NullMotors` 保持禁用输出。
+
+
+## 纯 C++17 二轮倒立摆闭环 SITL 与 PID 物理极性统一（2026-12-25；当前验证）
+
+- PID 物理极性统一：右手系（`x`向前、`y`向左、`z`向上）下车体前倾为 `pitch_rad > 0`，需正的前进轮转矩救车；将 `PidController` 姿态内环统一为 `pitch_kp * (pitch - pitch_ref) + pitch_kd * pitch_rate`，五项增益（`speed_kp/ki`、`pitch_kp/kd`、`yaw_kp`）全部强制非负。
+- 纯 C++17 闭环 SITL 与 LQR 求解（仅 `ROBOT_HOST_BUILD=ON` 编译，不进入固件）：新增 `simulation/balance_plant.cpp`（二轮差速倒立摆非线性拉格朗日动力学 1 ms RK4 积分、电机一阶响应与饱和、虚拟六轴 BMI160 比力/安装旋转/零偏/噪声、虚拟双 12-bit AS5600 定子相对跨零量化、Joseph 稳定型离散 DARE LQR 求解器 `design_discrete_lqr`）及 `simulation/sitl_harness.cpp` / `sitl_main.cpp`。
+- 闭环测试与全量构建：新增 5 项闭环测试（无控倾倒、PID `+6°` 起立与外力脉冲恢复、LQR `+6°` 起立回归原点、PID 弧线行驶与停车、强外力击倒触发 `Fault::Tilt` 自动切输出）均先观察 RED 失败再转 GREEN；主机 CTest **57/57** 通过，`tools/format.py --check`（已纳入 `simulation/`）与 `git diff --check` 通过；三种 ESP32 配置均构建通过（`build-esp32`: `0x3d260`，`build-v4-pid`: `0x3d330`，`build-v4-lqr`: `0x3d2b0`）。`PlantParams` 为仿真代理值，不作为实车参数或实物验证结论。

@@ -14,7 +14,7 @@
 | robot_app | 唯一应用对象、周期/请求编排、独立RX/TX、值快照 | 装配core和drivers |
 
 main只调用start_app。小职责以文件分开，不再各建只有一两个头文件的IDF组件。
-生产固件不含DemoRobot。主机静止模拟装配位于tools/support，只用于robot_demo和行为测试。
+生产固件不含DemoRobot与simulation。主机静止命令演示位于tools/support，纯C++17二轮倒立摆闭环SITL位于simulation/（仅ROBOT_HOST_BUILD构建）。
 不引入插件注册、工厂、动态驱动选择或尚未实现的设备类。
 
 ## 2. 通用头文件和具体实现
@@ -67,8 +67,9 @@ StateEstimator将Attitude与归一轮反馈组合成RobotState：v=r(ωL+ωR)/2�
 
 ## 5. PID、LQR与输出
 
-PID采用速度PI→目标倾角、姿态PD→共同转矩、偏航速率P→差动转矩，姿态阻尼直接使用角速度。
-LQR保留四状态零纵向参考反馈；K需模型确定，不支持未实现的移动参考/积分跟踪。
+右手系（x向前、y向左、z向上）下车体前倾为pitch_rad>0，需要正的前进轮转矩把轮轴推回质心下方。
+PID采用速度PI→目标前倾角、姿态PD（`pitch_kp*(pitch - pitch_ref) + pitch_kd*pitch_rate`）→共同转矩、偏航速率P→差动转矩；五项增益（speed_kp/ki、pitch_kp/kd、yaw_kp）统一为非负数，负增益在ready与set_parameter中直接拒绝。
+LQR保留四状态`[position_m, speed_mps, pitch_rad, pitch_rate_radps]`零纵向参考反馈`u = -K*x`；simulation提供同状态顺序与离散周期的Joseph稳定型DARE求解器，尚不支持移动参考/积分跟踪。
 两个算法各自配置、各自实现，共用Controller。menuconfig在启动时选择PID或LQR，不在线热切换。
 启动默认两种配置均configured=false，不猜增益/限值；在Mode::Standby下可通过Request通道（`set <param> <val>`）由Runtime唯一校验并更新控制器增益、max_tilt_rad、wheel_torque_limit_nm和pitch_offset_rad，Balancing/Calibrating/Fault态一律拒绝在线改参以避免力矩阶跃冲击。
 

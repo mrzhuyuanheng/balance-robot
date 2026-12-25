@@ -66,3 +66,11 @@ add_executable(transport_tests transport_tests.cpp)
 target_link_libraries(transport_tests PRIVATE robot_core)
 target_compile_options(transport_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
 add_test(NAME protocol.byte_transport COMMAND transport_tests)
+
+add_executable(sitl_tests sitl_tests.cpp)
+target_link_libraries(sitl_tests PRIVATE robot_sim)
+target_compile_options(sitl_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+foreach(case uncontrolled_fall pid_recovery_and_disturbance lqr_return_to_origin drive_and_yaw
+             tilt_cutoff)
+    add_test(NAME sitl.${case} COMMAND sitl_tests ${case})
+endforeach()

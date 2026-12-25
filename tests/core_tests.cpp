@@ -90,9 +90,10 @@ void pid()
     state.pitch_rate_radps = 0.2f;
     state.yaw_rate_radps = 0.1f;
     const auto output = controller.step(state, {0.2f, 0.5f}, 0.1f);
-    // speed PI: 0.1+0.02=0.12; attitude: 4*(0.12-0.1)-2*0.2=-0.32.
+    // Forward lean (pitch > 0, pitch_rate > 0) requires positive forward wheel torque:
+    // speed PI -> desired pitch 0.1+0.02=0.12; attitude PD: 4*(0.1-0.12)+2*0.2=+0.32.
     CHECK(output.valid);
-    CHECK(near(output.common_nm, -0.32f));
+    CHECK(near(output.common_nm, 0.32f));
     CHECK(near(output.differential_nm, 1.2f));
     controller.reset();
     CHECK(near(controller.step(healthy(), {}, 0.1f).common_nm, 0));
@@ -100,13 +101,17 @@ void pid()
     auto bad = gains();
     bad.pitch_kp = std::numeric_limits<float>::infinity();
     CHECK(!PidController(bad).ready());
+    auto negative_gain = gains();
+    negative_gain.pitch_kp = -1.0f;
+    CHECK(!PidController(negative_gain).ready());
     CHECK(!PidController({}).ready());
     for (int i = 0; i < 100; ++i)
     {
         CHECK(controller.step(healthy(), {10, 0}, 0.1f).valid);
     }
-    // Integral and desired pitch are bounded independently of elapsed run time.
-    CHECK(near(controller.step(healthy(), {}, 0.1f).common_nm, 0.4f));
+    // Integral saturates at +0.1 rad desired forward lean -> -0.4 N*m initial kick to pitch
+    // forward.
+    CHECK(near(controller.step(healthy(), {}, 0.1f).common_nm, -0.4f));
 }
 
 void lqr()
@@ -537,32 +542,34 @@ void online_tuning_pid()
     // LQR parameter sent to PID controller is rejected cleanly.
     CHECK(runtime.handle(tune_request(TuningParam::LqrK2, -5.0f, 3, 100), 100).reason ==
           Reason::InvalidArgument);
-    // Out-of-domain limits are rejected.
-    CHECK(runtime.handle(tune_request(TuningParam::MaxPitchRad, 0.0f, 4, 100), 100).reason ==
+    // Out-of-domain limits and negative PID gains are rejected.
+    CHECK(runtime.handle(tune_request(TuningParam::PitchKp, -1.0f, 4, 100), 100).reason ==
           Reason::InvalidArgument);
-    CHECK(runtime.handle(tune_request(TuningParam::PitchOffsetRad, 0.9f, 5, 100), 100).reason ==
+    CHECK(runtime.handle(tune_request(TuningParam::MaxPitchRad, 0.0f, 5, 100), 100).reason ==
+          Reason::InvalidArgument);
+    CHECK(runtime.handle(tune_request(TuningParam::PitchOffsetRad, 0.9f, 6, 100), 100).reason ==
           Reason::InvalidArgument);
 
     // Supply valid limits and pitch offset in Standby -> controller and runtime become ready!
-    CHECK(runtime.handle(tune_request(TuningParam::MaxPitchRad, 0.25f, 6, 100), 100).code ==
+    CHECK(runtime.handle(tune_request(TuningParam::MaxPitchRad, 0.25f, 7, 100), 100).code ==
           ResultCode::Applied);
-    CHECK(runtime.handle(tune_request(TuningParam::WheelTorqueLimitNm, 2.0f, 7, 100), 100).code ==
+    CHECK(runtime.handle(tune_request(TuningParam::WheelTorqueLimitNm, 2.0f, 8, 100), 100).code ==
           ResultCode::Applied);
-    CHECK(runtime.handle(tune_request(TuningParam::MaxTiltRad, 0.6f, 8, 100), 100).code ==
+    CHECK(runtime.handle(tune_request(TuningParam::MaxTiltRad, 0.6f, 9, 100), 100).code ==
           ResultCode::Applied);
-    CHECK(runtime.handle(tune_request(TuningParam::PitchOffsetRad, 0.03f, 9, 100), 100).code ==
+    CHECK(runtime.handle(tune_request(TuningParam::PitchOffsetRad, 0.03f, 10, 100), 100).code ==
           ResultCode::Applied);
     CHECK(near(runtime.pitch_offset_rad(), 0.03f));
     runtime.tick(healthy(105), true, 0.005f, 105);
     CHECK(runtime.snapshot(105).ready);
 
-    // Arm and verify tuned PID computes expected torque, and blocks live gain mutation while armed.
-    CHECK(runtime.handle(request(Action::Arm, 10, 105), 105).code == ResultCode::Applied);
+    // Arm and verify forward lean (+0.1 rad) produces positive forward wheel torque (+0.4 N*m).
+    CHECK(runtime.handle(request(Action::Arm, 11, 105), 105).code == ResultCode::Applied);
     auto tilted = healthy(110);
     tilted.pitch_rad = 0.1f;
     const auto cmd = runtime.tick(tilted, true, 0.005f, 110);
-    CHECK(cmd.enabled && near(cmd.left_nm, -0.4f) && near(cmd.right_nm, -0.4f));
-    CHECK(runtime.handle(tune_request(TuningParam::PitchKp, 8.0f, 11, 110), 110).reason ==
+    CHECK(cmd.enabled && near(cmd.left_nm, 0.4f) && near(cmd.right_nm, 0.4f));
+    CHECK(runtime.handle(tune_request(TuningParam::PitchKp, 8.0f, 12, 110), 110).reason ==
           Reason::InvalidMode);
 }
 
