@@ -128,6 +128,55 @@ Result Runtime::handle(const Request &request, TimeUs now)
         case Action::Drive:
             reason = input_.update(context, request.reference, now);
             break;
+        case Action::SetParam:
+            if (state_.mode != Mode::Standby)
+            {
+                reason = Reason::InvalidMode;
+            }
+            else if (!std::isfinite(request.param_value))
+            {
+                reason = Reason::InvalidArgument;
+            }
+            else if (request.param == TuningParam::PitchOffsetRad)
+            {
+                constexpr float max_pitch_offset_rad = 0.5f;
+                if (std::fabs(request.param_value) > max_pitch_offset_rad)
+                {
+                    reason = Reason::InvalidArgument;
+                }
+                else
+                {
+                    state_.pitch_offset_rad = request.param_value;
+                }
+            }
+            else if (request.param == TuningParam::MaxTiltRad)
+            {
+                constexpr float max_tilt_bound_rad = 1.2f;
+                if (request.param_value <= 0 || request.param_value > max_tilt_bound_rad)
+                {
+                    reason = Reason::InvalidArgument;
+                }
+                else
+                {
+                    config_.max_tilt_rad = request.param_value;
+                }
+            }
+            else if (request.param == TuningParam::WheelTorqueLimitNm)
+            {
+                if (request.param_value <= 0)
+                {
+                    reason = Reason::InvalidArgument;
+                }
+                else
+                {
+                    config_.wheel_torque_limit_nm = request.param_value;
+                }
+            }
+            else if (!controller_.set_parameter(request.param, request.param_value))
+            {
+                reason = Reason::InvalidArgument;
+            }
+            break;
         case Action::Calibrate:
             if (state_.mode != Mode::Standby)
             {

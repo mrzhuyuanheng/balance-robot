@@ -15,6 +15,7 @@ UART0、115200、8N1，无流控。设备回显默认关闭，需要时启用终
 | release | 仅所有者可释放驾驶权并清零目标 |
 | drive `<speed_mps>` `<yaw_rate_radps>` | 更新目标，续租；要求已取得驾驶权 |
 | stop | 目标立即归零、撤销驾驶权，健康平衡继续 |
+| set `<param>` `<val>` | 仅在standby态更新调参项（pitch_offset、max_tilt、torque_limit、pitch_kp/kd、speed_kp/ki、yaw_kp、max_pitch、max_i_pitch、lqr_k0..k3）；跨策略或运行态拒绝 |
 | calibrate | 在待机态显式请求电机校准；NullMotors拒绝not_ready，校准完成后回standby保持输出关闭 |
 | arm | 就绪且倾角在max_tilt_rad内时从待机申请进入平衡；清除旧驾驶目标 |
 | disarm | 退出校准或平衡并禁用输出；不能绕过故障锁存 |

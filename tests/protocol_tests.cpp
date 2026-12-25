@@ -39,13 +39,24 @@ void parsing()
     }
     CHECK(std::strstr(help_text(), "drive") != nullptr);
     CHECK(std::strstr(help_text(), "calibrate") != nullptr);
+    CHECK(std::strstr(help_text(), "set") != nullptr);
+
+    const auto tune = parse_request(" set pitch_kp 3.5 ", ctx());
+    CHECK(tune.ok && tune.request.action == Action::SetParam);
+    CHECK(tune.request.param == TuningParam::PitchKp && near(tune.request.param_value, 3.5f));
+    const auto trim = parse_request("set pitch_offset -0.025", ctx());
+    CHECK(trim.ok && trim.request.param == TuningParam::PitchOffsetRad &&
+          near(trim.request.param_value, -0.025f));
+    const auto k2 = parse_request("set lqr_k2 -8.0", ctx());
+    CHECK(k2.ok && k2.request.param == TuningParam::LqrK2 && near(k2.request.param_value, -8.0f));
 }
 
 void malformed()
 {
     for (const auto line :
          {"", "drive", "drive 1", "drive 1 2 extra", "drive nan 0", "drive 0 inf", "drive 1e99 0",
-          "drive 0x 0", "status garbage", "param set balance.kp 1", "unrecognized"})
+          "drive 0x 0", "status garbage", "param set balance.kp 1", "set", "set pitch_kp",
+          "set unknown_gain 1.0", "set pitch_kp nan", "set pitch_kp 1 2", "unrecognized"})
     {
         CHECK(!parse_request(line, ctx()).ok);
     }

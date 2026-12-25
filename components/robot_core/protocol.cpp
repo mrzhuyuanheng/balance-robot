@@ -66,6 +66,48 @@ ParseResult parse_request(std::string_view line, CommandContext context)
         }
         request.action = Action::Drive;
     }
+    else if (tokens[0] == "set")
+    {
+        if (count != 3 || !number(tokens[2], request.param_value))
+        {
+            return {};
+        }
+
+        const struct
+        {
+            std::string_view name;
+            TuningParam param;
+        } params[] = {{"pitch_offset", TuningParam::PitchOffsetRad},
+                      {"max_tilt", TuningParam::MaxTiltRad},
+                      {"torque_limit", TuningParam::WheelTorqueLimitNm},
+                      {"pitch_kp", TuningParam::PitchKp},
+                      {"pitch_kd", TuningParam::PitchKd},
+                      {"speed_kp", TuningParam::SpeedKp},
+                      {"speed_ki", TuningParam::SpeedKi},
+                      {"yaw_kp", TuningParam::YawKp},
+                      {"max_pitch", TuningParam::MaxPitchRad},
+                      {"max_i_pitch", TuningParam::MaxIntegralPitchRad},
+                      {"lqr_k0", TuningParam::LqrK0},
+                      {"lqr_k1", TuningParam::LqrK1},
+                      {"lqr_k2", TuningParam::LqrK2},
+                      {"lqr_k3", TuningParam::LqrK3}};
+
+        bool found = false;
+        for (const auto &entry : params)
+        {
+            if (tokens[1] == entry.name)
+            {
+                request.param = entry.param;
+                found = true;
+                break;
+            }
+        }
+        if (!found)
+        {
+            return {};
+        }
+        request.action = Action::SetParam;
+    }
     else
     {
         if (count != 1)
@@ -108,8 +150,8 @@ ParseResult parse_request(std::string_view line, CommandContext context)
 
 const char *help_text()
 {
-    return "help | status | acquire | release | drive <m/s> <rad/s> | stop | calibrate | arm | "
-           "disarm | emergency | reset\n"
+    return "help | status | acquire | release | drive <m/s> <rad/s> | stop | set <param> <val> | "
+           "calibrate | arm | disarm | emergency | reset\n"
            "Demo only: motors disabled. stop clears the driving lease; reacquire before drive.\n"
            "Send drive periodically to renew the lease. Enable local echo in your terminal.\n";
 }

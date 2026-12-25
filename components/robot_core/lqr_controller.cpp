@@ -29,4 +29,36 @@ ControlOutput LqrController::step(const RobotState &state, MotionReference refer
     const float differential = config_.yaw_kp * (reference.yaw_rate_radps - state.yaw_rate_radps);
     return {common, differential, std::isfinite(common) && std::isfinite(differential)};
 }
+
+bool LqrController::set_parameter(TuningParam param, float value)
+{
+    if (!std::isfinite(value))
+    {
+        return false;
+    }
+    switch (param)
+    {
+    case TuningParam::LqrK0:
+        config_.gain[0] = value;
+        break;
+    case TuningParam::LqrK1:
+        config_.gain[1] = value;
+        break;
+    case TuningParam::LqrK2:
+        config_.gain[2] = value;
+        break;
+    case TuningParam::LqrK3:
+        config_.gain[3] = value;
+        break;
+    case TuningParam::YawKp:
+        config_.yaw_kp = value;
+        break;
+    default:
+        return false;
+    }
+    reset();
+    config_.configured =
+        std::any_of(config_.gain.begin(), config_.gain.end(), [](float gain) { return gain != 0; });
+    return true;
+}
 } // namespace robot

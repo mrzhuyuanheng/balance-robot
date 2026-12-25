@@ -1,7 +1,7 @@
 # 二轮平衡车软件设计
 
 更新：2026-12-25。目标硬件仅 DengFOC V4、BMI160、双 AS5600、2208直驱电机。
-当前：硬件只读诊断、CPU1双速率单线程调度（1kHz快环/200Hz慢环）、编码器多圈展开与轮速追踪、互补姿态滤波、显式可中止校准与倾倒保护状态机；没有真实电机输出或实车平衡验证。
+当前：硬件只读诊断、CPU1双速率单线程调度（1kHz快环/200Hz慢环）、IMU坐标/静止零偏预处理、编码器多圈展开与轮速追踪、互补姿态滤波、待机态Request在线调参、显式可中止校准与倾倒保护状态机；没有真实电机输出或实车平衡验证。
 本文件维护当前设计；完成情况以 `docs/implementation-status.md` 为准。历史方案见Git与discussion。
 
 ## 1. 结构：四个组件
@@ -28,6 +28,7 @@ main只调用start_app。小职责以文件分开，不再各建只有一两个�
 | line_protocol.hpp / LineProtocol | 按字节组行/解析，提交RequestSink | 与UART/RTOS无关；可由其他传输复用 |
 | motors.hpp / MotorIO | calibration_state、start_calibration、disable、ready、set_encoders、feedback、write、service | NullMotors无输出且Unavailable；真实FOC待接 |
 | wheel_tracker.hpp / WheelTracker | 单圈[0,2pi)多圈展开、零速可归零轮速滤波、漏采/跳变拒绝、双轮年龄与时间差校验 | core纯C++实现，单次读取喂给诊断/控制/未来FOC |
+| imu_conditioner.hpp / ImuConditioner | 右手正交轴映射（det=+1）、静止陀螺零偏采集与晃动重采、机械平衡零点偏置 | core纯C++实现，固件ImuMountConfig待实车确认 |
 | loop_cadence.hpp / LoopCadence | 单所有者快/慢环分频节拍与真实dt核算 | 1kHz快环+200Hz慢环，跨回退时钟自动重置 |
 
 不处处增加virtual：StateEstimator为一个具体状态组合器，板级为明确V4Board。
@@ -36,8 +37,8 @@ Bmi160/As5600分别只了解自身寄存器；滤波不知道硬件，控制不�
 
 ## 3. 数据链与单位
 
-目标控制链为：BMI160 → 零偏/车体坐标 → 姿态滤波 → 状态组合（加WheelTracker归一轮反馈） → PID/LQR → 转矩分配 → FOC。
-**当前固件已接通单次1kHz双编码器采样→WheelTracker、200Hz原生IMU→互补滤波→StateEstimator，但WheelMountConfig与GeometryConfig保持configured=false，未将未校准原生数据当成有效可控RobotState。**
+目标控制链为：BMI160 → ImuConditioner（右手车体坐标映射＋静止陀螺零偏） → 姿态滤波 → apply_pitch_offset（平衡零点微调） → StateEstimator（加WheelTracker归一轮反馈） → PID/LQR → 转矩分配 → FOC。
+**当前固件已接通上述全部纯C++处理链及1Hz原生诊断流，但ImuMountConfig、WheelMountConfig与GeometryConfig保持configured=false，未将未标定原生数据当成有效可控RobotState。**
 
 使用m、s、rad、m/s²、rad/s、N·m、A、V；所有本地时间为单调微秒。
 ImuSample默认是传感器原生轴，成功事务完成后记录接收时间，不声称硬件同步采样时间。
@@ -69,7 +70,7 @@ StateEstimator将Attitude与归一轮反馈组合成RobotState：v=r(ωL+ωR)/2�
 PID采用速度PI→目标倾角、姿态PD→共同转矩、偏航速率P→差动转矩，姿态阻尼直接使用角速度。
 LQR保留四状态零纵向参考反馈；K需模型确定，不支持未实现的移动参考/积分跟踪。
 两个算法各自配置、各自实现，共用Controller。menuconfig在启动时选择PID或LQR，不在线热切换。
-当前两种配置均configured=false；没有猜增益/限值。选择LQR不代表模型/实物控制已经完成。
+启动默认两种配置均configured=false，不猜增益/限值；在Mode::Standby下可通过Request通道（`set <param> <val>`）由Runtime唯一校验并更新控制器增益、max_tilt_rad、wheel_torque_limit_nm和pitch_offset_rad，Balancing/Calibrating/Fault态一律拒绝在线改参以避免力矩阶跃冲击。
 
 分配为left=common-differential、right=common+differential，共同量优先，差动受余量限制。
 电机边界仍为N·m。真实FOC需Kt与Iq定义/符号/有效限幅一致，不能把N·m直接当作A或V。

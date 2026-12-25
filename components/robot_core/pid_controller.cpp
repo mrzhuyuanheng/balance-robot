@@ -46,4 +46,50 @@ ControlOutput PidController::step(const RobotState &state, MotionReference refer
     return {common, differential, std::isfinite(common) && std::isfinite(differential)};
 }
 
+bool PidController::set_parameter(TuningParam param, float value)
+{
+    if (!std::isfinite(value))
+    {
+        return false;
+    }
+    constexpr float max_pitch_bound_rad = 1.2f;
+    switch (param)
+    {
+    case TuningParam::PitchKp:
+        config_.pitch_kp = value;
+        break;
+    case TuningParam::PitchKd:
+        config_.pitch_kd = value;
+        break;
+    case TuningParam::SpeedKp:
+        config_.speed_kp = value;
+        break;
+    case TuningParam::SpeedKi:
+        config_.speed_ki = value;
+        break;
+    case TuningParam::YawKp:
+        config_.yaw_kp = value;
+        break;
+    case TuningParam::MaxPitchRad:
+        if (value <= 0 || value > max_pitch_bound_rad)
+        {
+            return false;
+        }
+        config_.max_pitch_rad = value;
+        break;
+    case TuningParam::MaxIntegralPitchRad:
+        if (value < 0 || value > max_pitch_bound_rad)
+        {
+            return false;
+        }
+        config_.max_integral_pitch_rad = value;
+        break;
+    default:
+        return false;
+    }
+    reset();
+    config_.configured = config_.max_pitch_rad > 0;
+    return true;
+}
+
 } // namespace robot

@@ -42,11 +42,31 @@ enum class Action
     Release,
     Drive,
     Stop,
+    SetParam,
     Calibrate,
     Arm,
     Disarm,
     Emergency,
     Reset
+};
+
+enum class TuningParam
+{
+    None,
+    PitchOffsetRad,
+    MaxTiltRad,
+    WheelTorqueLimitNm,
+    PitchKp,
+    PitchKd,
+    SpeedKp,
+    SpeedKi,
+    YawKp,
+    MaxPitchRad,
+    MaxIntegralPitchRad,
+    LqrK0,
+    LqrK1,
+    LqrK2,
+    LqrK3
 };
 enum class ResultCode
 {
@@ -131,6 +151,8 @@ struct Request
     Action action = Action::Status;
     CommandContext context;
     MotionReference reference;
+    TuningParam param = TuningParam::None;
+    float param_value = 0;
 };
 
 struct ControlOutput
@@ -156,6 +178,7 @@ struct Snapshot
     MotionReference reference;
     RobotState state;
     MotorCommand motors;
+    float pitch_offset_rad = 0;
     bool ready = false;
     TimeUs updated_us = 0;
 };

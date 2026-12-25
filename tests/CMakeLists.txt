@@ -5,7 +5,7 @@ target_compile_options(core_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
 
 foreach(case ownership expiry invalid_input pid lqr allocation lifecycle fault timing
              balance_disconnect stop_and_arm invalid_control demo cadence tilt_safety
-             calibration_lifecycle calibration_abort)
+             calibration_lifecycle calibration_abort online_tuning_pid online_tuning_lqr_and_guards)
     add_test(NAME core.${case} COMMAND core_tests ${case})
 endforeach()
 
@@ -51,7 +51,7 @@ add_executable(filter_tests filter_tests.cpp)
 target_link_libraries(filter_tests PRIVATE robot_core)
 target_compile_options(filter_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
 foreach(case startup variable_dt invalid estimator wheel_unwrap wheel_zero_speed wheel_gaps
-             wheel_skew_and_signs)
+             wheel_skew_and_signs imu_frame_and_bias imu_motion_rejection pitch_trim)
     add_test(NAME filter.${case} COMMAND filter_tests ${case})
 endforeach()
 add_executable(line_protocol_tests line_protocol_tests.cpp)

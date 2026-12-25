@@ -1,4 +1,5 @@
 #include "robot/complementary_filter.hpp"
+#include "robot/imu_conditioner.hpp"
 #include "robot/state_estimator.hpp"
 #include "robot/wheel_tracker.hpp"
 #include "test_support.hpp"
@@ -191,6 +192,102 @@ void wheel_skew_and_signs()
     CHECK(!unconfigured.feedback(1000).valid);
 }
 
+void imu_frame_and_bias()
+{
+    // Right-handed 90-deg yaw rotation: body_x = +chip_y, body_y = -chip_x, body_z = +chip_z.
+    // det: odd swap (1,0,2) parity (-1) * (+1 * -1 * +1) = +1.
+    const ImuMountConfig mount{true, {1, 0, 2}, {1, -1, 1}};
+    const ImuBiasConfig bias{4, 0.25f, 8.5f, 11.0f, 0.05f};
+    ImuConditioner conditioner(mount, bias);
+
+    // Chip sample has stationary bias: chip_gx = -0.02, chip_gy = +0.04, chip_gz = -0.01.
+    // Mapped body gyro bias must be: body_gx = +0.04, body_gy = +0.02, body_gz = -0.01.
+    ImuSample raw{{-1.0f, 2.0f, 9.5f}, {-0.02f, 0.04f, -0.01f}, 1000, true};
+    for (unsigned i = 0; i < 3; ++i)
+    {
+        raw.captured_us = 1000 + i * 5000;
+        CHECK(!conditioner.update(raw).valid);
+        CHECK(!conditioner.calibrated());
+    }
+    // Duplicate timestamp must not count as the 4th stationary sample.
+    CHECK(!conditioner.update(raw).valid);
+    CHECK(!conditioner.calibrated());
+
+    // 4th distinct stationary sample completes calibration and outputs bias-free body sample.
+    raw.captured_us = 16000;
+    const auto fourth = conditioner.update(raw);
+    CHECK(conditioner.calibrated() && fourth.valid);
+    CHECK(near(fourth.acceleration_mps2.x, 2.0f));
+    CHECK(near(fourth.acceleration_mps2.y, 1.0f));
+    CHECK(near(fourth.acceleration_mps2.z, 9.5f));
+    CHECK(near(fourth.gyro_radps.x, 0.0f) && near(fourth.gyro_radps.y, 0.0f) &&
+          near(fourth.gyro_radps.z, 0.0f));
+
+    // Subsequent rotating sample subtracts learned bias in body coordinates.
+    ImuSample moving{{-1.0f, 2.0f, 9.5f}, {-0.12f, 0.54f, 0.19f}, 21000, true};
+    const auto out = conditioner.update(moving);
+    CHECK(out.valid);
+    CHECK(near(out.gyro_radps.x, 0.50f));
+    CHECK(near(out.gyro_radps.y, 0.10f));
+    CHECK(near(out.gyro_radps.z, 0.20f));
+
+    // Left-handed reflection (det == -1) and duplicate axis mappings are rejected.
+    ImuConditioner left_handed({true, {0, 1, 2}, {-1, 1, 1}}, bias);
+    for (unsigned i = 0; i < 6; ++i)
+    {
+        raw.captured_us = 30000 + i * 5000;
+        CHECK(!left_handed.update(raw).valid);
+    }
+    CHECK(!left_handed.calibrated());
+
+    ImuConditioner unconfigured({}, bias);
+    raw.captured_us = 70000;
+    CHECK(!unconfigured.update(raw).valid);
+}
+
+void imu_motion_rejection()
+{
+    const ImuMountConfig mount{true, {0, 1, 2}, {1, 1, 1}};
+    const ImuBiasConfig bias{3, 0.2f, 8.5f, 11.0f, 0.04f};
+    ImuConditioner conditioner(mount, bias);
+
+    // Collect 2 quiet samples, then inject a shake (gyro span > 0.04 rad/s): window must restart.
+    CHECK(!conditioner.update({{0, 0, 9.81f}, {0.01f, 0, 0}, 5000, true}).valid);
+    CHECK(!conditioner.update({{0, 0, 9.81f}, {0.01f, 0, 0}, 10000, true}).valid);
+    CHECK(!conditioner.update({{0, 0, 9.81f}, {0.08f, 0, 0}, 15000, true}).valid);
+    CHECK(!conditioner.calibrated());
+
+    // Now 3 consecutive quiet samples at 0.02 rad/s complete cleanly without averaging the 0.08
+    // spike.
+    CHECK(!conditioner.update({{0, 0, 9.81f}, {0.02f, 0, 0}, 20000, true}).valid);
+    CHECK(!conditioner.update({{0, 0, 9.81f}, {0.02f, 0, 0}, 25000, true}).valid);
+    const auto done = conditioner.update({{0, 0, 9.81f}, {0.02f, 0, 0}, 30000, true});
+    CHECK(conditioner.calibrated() && done.valid);
+    CHECK(near(conditioner.gyro_bias_radps().x, 0.02f));
+
+    // Acceleration shock / free-fall also resets calibration window after reset_bias().
+    conditioner.reset_bias();
+    CHECK(!conditioner.calibrated());
+    CHECK(!conditioner.update({{0, 0, 9.81f}, {0.01f, 0, 0}, 35000, true}).valid);
+    CHECK(!conditioner.update({{0, 0, 14.0f}, {0.01f, 0, 0}, 40000, true}).valid);
+    CHECK(!conditioner.update({{0, 0, 9.81f}, {0.01f, 0, 0}, 45000, true}).valid);
+    CHECK(!conditioner.calibrated());
+}
+
+void pitch_trim()
+{
+    Attitude raw{0.05f, 0.12f, -0.4f, 0.3f, 5000, true};
+    const auto trimmed = apply_pitch_offset(raw, 0.02f);
+    CHECK(trimmed.valid);
+    CHECK(near(trimmed.pitch_rad, 0.10f));
+    CHECK(near(trimmed.roll_rad, 0.05f));
+    CHECK(near(trimmed.pitch_rate_radps, -0.4f));
+    CHECK(near(trimmed.yaw_rate_radps, 0.3f));
+
+    CHECK(!apply_pitch_offset({}, 0.02f).valid);
+    CHECK(!apply_pitch_offset(raw, std::numeric_limits<float>::quiet_NaN()).valid);
+}
+
 int main(int argc, char **argv)
 {
     CHECK(argc == 2);
@@ -225,6 +322,18 @@ int main(int argc, char **argv)
     else if (!std::strcmp(argv[1], "wheel_skew_and_signs"))
     {
         wheel_skew_and_signs();
+    }
+    else if (!std::strcmp(argv[1], "imu_frame_and_bias"))
+    {
+        imu_frame_and_bias();
+    }
+    else if (!std::strcmp(argv[1], "imu_motion_rejection"))
+    {
+        imu_motion_rejection();
+    }
+    else if (!std::strcmp(argv[1], "pitch_trim"))
+    {
+        pitch_trim();
     }
     else
     {

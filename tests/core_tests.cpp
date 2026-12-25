@@ -509,6 +509,91 @@ void calibration_abort()
     CHECK(motors2.cal == CalibrationState::Idle);
 }
 
+Request tune_request(TuningParam param, float value, unsigned seq = 1, TimeUs now = 100)
+{
+    Request r = request(Action::SetParam, seq, now);
+    r.param = param;
+    r.param_value = value;
+    return r;
+}
+
+void online_tuning_pid()
+{
+    // Start completely unconfigured (just like V4 diagnostic defaults) and bring up via Request.
+    PidController controller(PidConfig{});
+    Runtime runtime(controller, {{1000, 2.0f, 3.0f}, 1000, 0.1f, 0, 0});
+    runtime.start();
+    runtime.tick(healthy(100), true, 0.005f, 100);
+    CHECK(!runtime.snapshot(100).ready);
+
+    // Setting pitch_kp alone leaves PID unready until max_pitch > 0, torque_limit > 0, max_tilt >
+    // 0.
+    CHECK(runtime.handle(tune_request(TuningParam::PitchKp, 4.0f, 1, 100), 100).code ==
+          ResultCode::Applied);
+    CHECK(runtime.handle(tune_request(TuningParam::PitchKd, 0.5f, 2, 100), 100).code ==
+          ResultCode::Applied);
+    CHECK(!controller.ready());
+
+    // LQR parameter sent to PID controller is rejected cleanly.
+    CHECK(runtime.handle(tune_request(TuningParam::LqrK2, -5.0f, 3, 100), 100).reason ==
+          Reason::InvalidArgument);
+    // Out-of-domain limits are rejected.
+    CHECK(runtime.handle(tune_request(TuningParam::MaxPitchRad, 0.0f, 4, 100), 100).reason ==
+          Reason::InvalidArgument);
+    CHECK(runtime.handle(tune_request(TuningParam::PitchOffsetRad, 0.9f, 5, 100), 100).reason ==
+          Reason::InvalidArgument);
+
+    // Supply valid limits and pitch offset in Standby -> controller and runtime become ready!
+    CHECK(runtime.handle(tune_request(TuningParam::MaxPitchRad, 0.25f, 6, 100), 100).code ==
+          ResultCode::Applied);
+    CHECK(runtime.handle(tune_request(TuningParam::WheelTorqueLimitNm, 2.0f, 7, 100), 100).code ==
+          ResultCode::Applied);
+    CHECK(runtime.handle(tune_request(TuningParam::MaxTiltRad, 0.6f, 8, 100), 100).code ==
+          ResultCode::Applied);
+    CHECK(runtime.handle(tune_request(TuningParam::PitchOffsetRad, 0.03f, 9, 100), 100).code ==
+          ResultCode::Applied);
+    CHECK(near(runtime.pitch_offset_rad(), 0.03f));
+    runtime.tick(healthy(105), true, 0.005f, 105);
+    CHECK(runtime.snapshot(105).ready);
+
+    // Arm and verify tuned PID computes expected torque, and blocks live gain mutation while armed.
+    CHECK(runtime.handle(request(Action::Arm, 10, 105), 105).code == ResultCode::Applied);
+    auto tilted = healthy(110);
+    tilted.pitch_rad = 0.1f;
+    const auto cmd = runtime.tick(tilted, true, 0.005f, 110);
+    CHECK(cmd.enabled && near(cmd.left_nm, -0.4f) && near(cmd.right_nm, -0.4f));
+    CHECK(runtime.handle(tune_request(TuningParam::PitchKp, 8.0f, 11, 110), 110).reason ==
+          Reason::InvalidMode);
+}
+
+void online_tuning_lqr_and_guards()
+{
+    LqrController controller(LqrConfig{});
+    Runtime runtime(controller, config());
+    runtime.start();
+    runtime.tick(healthy(100), true, 0.005f, 100);
+    CHECK(!controller.ready());
+
+    // PID parameter sent to LQR is rejected; zero LQR gains keep LQR unconfigured.
+    CHECK(runtime.handle(tune_request(TuningParam::PitchKp, 2.0f, 1, 100), 100).reason ==
+          Reason::InvalidArgument);
+    CHECK(runtime.handle(tune_request(TuningParam::YawKp, 0.4f, 2, 100), 100).code ==
+          ResultCode::Applied);
+    CHECK(!controller.ready());
+
+    // Non-zero feedback gain enables LQR readiness.
+    CHECK(runtime.handle(tune_request(TuningParam::LqrK2, -6.0f, 3, 100), 100).code ==
+          ResultCode::Applied);
+    CHECK(runtime.handle(tune_request(TuningParam::LqrK3, -0.8f, 4, 100), 100).code ==
+          ResultCode::Applied);
+    CHECK(controller.ready());
+
+    // Fault mode blocks tuning until reset back to Standby.
+    CHECK(runtime.handle(request(Action::Emergency, 5, 100), 100).code == ResultCode::Applied);
+    CHECK(runtime.handle(tune_request(TuningParam::LqrK2, -7.0f, 6, 100), 100).reason ==
+          Reason::Faulted);
+}
+
 int main(int argc, char **argv)
 {
     CHECK(argc == 2);
@@ -533,7 +618,9 @@ int main(int argc, char **argv)
                  {"cadence", cadence},
                  {"tilt_safety", tilt_safety},
                  {"calibration_lifecycle", calibration_lifecycle},
-                 {"calibration_abort", calibration_abort}};
+                 {"calibration_abort", calibration_abort},
+                 {"online_tuning_pid", online_tuning_pid},
+                 {"online_tuning_lqr_and_guards", online_tuning_lqr_and_guards}};
 
     for (const auto &test : cases)
     {

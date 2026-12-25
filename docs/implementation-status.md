@@ -6,12 +6,12 @@
 |---|---|---|
 | 架构与调度 | 4个组件；CPU0跑UART RX/TX，CPU1单所有者跑1kHz快环+200Hz慢环（LoopCadence），同线程串行访问I²C0无锁争用 | 上板实测真实双轴FOC接入后的最坏周期耗时 |
 | 通用IMU接口 | imu.hpp：initialize/read、SI样本、成功接收时间与valid | 其他IMU按需要实现，当前仅BMI160 |
-| BMI160 | Bmi160独立实现，ID/PMU/±2g、±1000°/s、200Hz与带宽回读、SI解码、错误/陈旧时间 | 实机识别、静止零偏校准、车体安装轴映射 |
+| BMI160与预处理 | Bmi160独立实现（200Hz）；core内ImuConditioner实现右手正交轴映射（det=+1）、静止陀螺零偏采集与晃动/冲击重采、apply_pitch_offset平衡零点微调 | 实机确认安装轴向后开启ImuMountConfig |
 | 编码器与轮速 | As5600 1kHz单次读取＋错峰50Hz磁场状态抽检（异常立即重检）；core内AxisTracker/WheelTracker实现多圈展开、停轮零速归零滤波、漏采/跳变拒绝、双轮年龄与时间差校验，并经set_encoders供MotorIO复用 | 实测确认左右轮映射、正反转符号与有效滚动半径后开启WheelMountConfig/GeometryConfig |
 | 通用滤波接口 | AttitudeFilter/reset/update，独立Attitude输出 | 卡尔曼等实现待需要时新增，无占位类 |
 | 互补滤波 | 首次重力初始化、实际dt/tau系数、重复/倒退/间隔/非有限值处理；原生轴roll/pitch及角速度 | 车体坐标/平衡零点校准、实测噪声与参数 |
 | 状态组合 | 单一StateEstimator接入200Hz慢环：配置半径后合并姿态和WheelTracker归一轮反馈 | 固件WheelMountConfig/GeometryConfig仍configured=false，不向Runtime注入未标定状态 |
-| 通用控制接口 | Controller/ready/reset/step，状态/参考→共同/差动转矩 | 在线调参请求、实物参数/模型和完整控制验收 |
+| 通用控制与在线调参 | Controller/ready/reset/step/set_parameter；Standby态通过Request `set <param> <val>` 安全更新PID/LQR增益、倾角/转矩上限与平衡零点 | 实物参数/模型辨识和完整控制验收 |
 | PID | 独立实现速度PI→倾角、姿态PD→转矩、偏航P→差动 | 实车增益、目标斜坡、饱和反馈 |
 | LQR | 独立四状态零纵向参考反馈；menuconfig启动选择 | 物理模型/K、移动参考/积分扩展和实车验证 |
 | 电机与校准生命周期 | MotorIO区分CalibrationState、start_calibration(generation)、disable、set_encoders；step_motor_lifecycle保证Standby/Fault关闭功率、显式calibrate可被disarm/emergency随时中止；NullMotors保持Unavailable永不输出 | 真实V4FocMotors双轴电流环、母线电压采样与Kt/Iq换算 |
@@ -24,7 +24,7 @@
 ## 运行边界
 
 - 固件始终运行V4硬件诊断，不再启动DemoRobot。BMI160/双AS5600总会初始化，诊断开关仅控制输出。
-- PID或LQR、WheelMountConfig、GeometryConfig仍configured=false；max_tilt_rad与转矩上限仍为0；NullMotors保持Unavailable/永不ready；arm与calibrate在当前只读固件中均诚实拒绝NotReady。
+- PID或LQR、ImuMountConfig、WheelMountConfig、GeometryConfig启动默认仍configured=false；max_tilt_rad与转矩上限默认仍为0；NullMotors保持Unavailable/永不ready；arm与calibrate在当前只读固件中均诚实拒绝NotReady。
 - 互补姿态是原生轴诊断估计，不等于已校准车体状态，不具有绝对yaw能力；没有真实平衡支持。
 - emergency先撤销GPIO12许可，再独立覆盖通知；应用锁存Fault。旧管理请求拒绝；本阶段reset不解除，须重启。
 - 软件禁用不是硬件急停；GPIO12电源衰减、启动绑带、CPU失效、串口丢字节和实时延迟未实测。

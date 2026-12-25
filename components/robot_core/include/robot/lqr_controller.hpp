@@ -21,6 +21,7 @@ public:
     bool ready() const override;
     void reset() override;
     ControlOutput step(const RobotState &state, MotionReference reference, float dt_s) override;
+    bool set_parameter(TuningParam param, float value) override;
 
 private:
     LqrConfig config_;

@@ -34,6 +34,11 @@ public:
 
     Snapshot snapshot(TimeUs now);
 
+    float pitch_offset_rad() const
+    {
+        return state_.pitch_offset_rad;
+    }
+
 private:
     bool ready(TimeUs now) const;
     void latch_fault(Fault fault);

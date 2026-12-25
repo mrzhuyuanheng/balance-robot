@@ -5,7 +5,7 @@
 1. `main/app_main.cpp` → `components/robot_app/app.cpp`：唯一V4应用与硬件装配。
 2. `robot_core/include/robot/types.hpp`：SI数据和状态；`imu.hpp`、`attitude_filter.hpp`、`controller.hpp`、`transport.hpp`是替换边界。
 3. `robot_drivers/bmi160.cpp`、`as5600.cpp`：分别采集单设备；`i2c_register_io.cpp`做有界硬件传输。
-4. `robot_core/loop_cadence.cpp`、`wheel_tracker.cpp`、`complementary_filter.cpp`与`state_estimator.cpp`：单所有者1kHz/200Hz分频节拍、单次读取编码器多圈展开/零速可归零轮速追踪与姿态/状态组合，与寄存器分离。
+4. `robot_core/loop_cadence.cpp`、`imu_conditioner.cpp`、`wheel_tracker.cpp`、`complementary_filter.cpp`与`state_estimator.cpp`：单所有者1kHz/200Hz分频节拍、右手正交IMU映射与静止零偏校准、单次读取编码器多圈展开/零速可归零轮速追踪与姿态/状态组合，与寄存器分离。
 5. `robot_core/pid_controller.cpp`、`lqr_controller.cpp`、`control_math.cpp`：策略和转矩分配。
 6. `robot_core/runtime.cpp`、`command_arbiter.cpp`：状态和驾驶权；应用任务是唯一所有者。
 7. `robot_core/line_protocol.cpp`、`protocol.cpp`、`diagnostic_protocol.cpp`：组行/解析/格式化。
