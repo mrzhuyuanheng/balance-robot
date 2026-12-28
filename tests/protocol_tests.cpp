@@ -40,6 +40,17 @@ void parsing()
     CHECK(std::strstr(help_text(), "drive") != nullptr);
     CHECK(std::strstr(help_text(), "calibrate") != nullptr);
     CHECK(std::strstr(help_text(), "set") != nullptr);
+    CHECK(std::strstr(help_text(), "telemetry") != nullptr);
+
+    const auto tel_off = parse_request(" telemetry off ", ctx());
+    CHECK(tel_off.ok && tel_off.request.action == Action::SetTelemetry &&
+          tel_off.request.telemetry_mode == TelemetryMode::Off);
+    const auto tel_text = parse_request("telemetry text", ctx());
+    CHECK(tel_text.ok && tel_text.request.action == Action::SetTelemetry &&
+          tel_text.request.telemetry_mode == TelemetryMode::Text);
+    const auto tel_bin = parse_request("telemetry binary", ctx());
+    CHECK(tel_bin.ok && tel_bin.request.action == Action::SetTelemetry &&
+          tel_bin.request.telemetry_mode == TelemetryMode::Binary);
 
     const auto tune = parse_request(" set pitch_kp 3.5 ", ctx());
     CHECK(tune.ok && tune.request.action == Action::SetParam);
@@ -56,7 +67,8 @@ void malformed()
     for (const auto line :
          {"", "drive", "drive 1", "drive 1 2 extra", "drive nan 0", "drive 0 inf", "drive 1e99 0",
           "drive 0x 0", "status garbage", "param set balance.kp 1", "set", "set pitch_kp",
-          "set unknown_gain 1.0", "set pitch_kp nan", "set pitch_kp 1 2", "unrecognized"})
+          "set unknown_gain 1.0", "set pitch_kp nan", "set pitch_kp 1 2", "telemetry",
+          "telemetry raw", "telemetry binary extra", "unrecognized"})
     {
         CHECK(!parse_request(line, ctx()).ok);
     }
@@ -113,7 +125,11 @@ void result()
     CHECK(std::strstr(frame, "reason=not_ready") != nullptr);
     CHECK(std::strstr(frame, "mode=standby") != nullptr);
     CHECK(std::strstr(frame, "output=disabled") != nullptr);
+    CHECK(std::strstr(frame, "telemetry=text") != nullptr);
     CHECK(!format_result(result, frame, 3));
+    CHECK(std::strcmp(telemetry_mode_name(TelemetryMode::Off), "off") == 0);
+    CHECK(std::strcmp(telemetry_mode_name(TelemetryMode::Text), "text") == 0);
+    CHECK(std::strcmp(telemetry_mode_name(TelemetryMode::Binary), "binary") == 0);
     CHECK(std::strcmp(mode_name(Mode::Calibrating), "calibrating") == 0);
     CHECK(std::strcmp(fault_name(Fault::Tilt), "tilt") == 0);
     CHECK(std::strcmp(fault_name(Fault::Calibration), "calibration") == 0);

@@ -5,7 +5,8 @@ target_compile_options(core_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
 
 foreach(case ownership expiry invalid_input pid lqr allocation lifecycle fault timing
              balance_disconnect stop_and_arm invalid_control demo cadence tilt_safety
-             calibration_lifecycle calibration_abort online_tuning_pid online_tuning_lqr_and_guards)
+             calibration_lifecycle calibration_abort online_tuning_pid online_tuning_lqr_and_guards
+             telemetry_mode_switching)
     add_test(NAME core.${case} COMMAND core_tests ${case})
 endforeach()
 
@@ -66,6 +67,14 @@ add_executable(transport_tests transport_tests.cpp)
 target_link_libraries(transport_tests PRIVATE robot_core)
 target_compile_options(transport_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
 add_test(NAME protocol.byte_transport COMMAND transport_tests)
+
+add_executable(telemetry_tests telemetry_tests.cpp)
+target_link_libraries(telemetry_tests PRIVATE robot_sim)
+target_compile_options(telemetry_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+foreach(case wire_budget_and_roundtrip fragmentation_and_coalescing corruption_and_resync
+             link_drop_reorder_reboot sitl_binary_stream)
+    add_test(NAME telemetry.${case} COMMAND telemetry_tests ${case})
+endforeach()
 
 add_executable(sitl_tests sitl_tests.cpp)
 target_link_libraries(sitl_tests PRIVATE robot_sim)

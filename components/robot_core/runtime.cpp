@@ -31,6 +31,14 @@ Result Runtime::handle_guarded(const Request &request, TimeUs now,
         emergency(now);
     }
     const bool query = request.action == Action::Status || request.action == Action::Help;
+    if (request.action == Action::SetTelemetry)
+    {
+        if (submitted_generation != generation)
+        {
+            return {request.context.request_id, ResultCode::Rejected, Reason::Stale, snapshot(now)};
+        }
+        return handle(request, now);
+    }
     if (!query && request.action != Action::Emergency &&
         (latched || submitted_generation != generation))
     {
@@ -43,6 +51,7 @@ Result Runtime::handle_guarded(const Request &request, TimeUs now,
 Runtime::Runtime(Controller &controller, RuntimeConfig config)
     : controller_(controller), config_(config), input_(config.input)
 {
+    state_.telemetry_mode = config_.initial_telemetry;
 }
 
 void Runtime::start()
@@ -106,6 +115,12 @@ Result Runtime::handle(const Request &request, TimeUs now)
     else if (action == Action::Stop)
     {
         input_.clear(); // 停车同时撤销驾驶权，积压的 drive 不能恢复旧目标。
+    }
+    else if (action == Action::SetTelemetry)
+    {
+        // 输出模式切换仅改变遥测与应答编码格式，允许在待机/校准/平衡/故障态切换，
+        // 避免进入紧急停机后终端卡在二进制流无法切回可读文本。
+        state_.telemetry_mode = request.telemetry_mode;
     }
     else if (state_.mode == Mode::Fault && action != Action::Reset)
     {

@@ -601,6 +601,65 @@ void online_tuning_lqr_and_guards()
           Reason::Faulted);
 }
 
+Request telemetry_request(TelemetryMode mode, std::uint32_t id = 1, TimeUs received_us = 100)
+{
+    auto r = request(Action::SetTelemetry, id, received_us);
+    r.telemetry_mode = mode;
+    return r;
+}
+
+void telemetry_mode_switching()
+{
+    PidController controller(gains());
+    auto cfg = config();
+    cfg.initial_telemetry = TelemetryMode::Off;
+    Runtime runtime(controller, cfg);
+
+    // Boot mode rejects SetTelemetry before start().
+    CHECK(runtime.telemetry_mode() == TelemetryMode::Off);
+    CHECK(runtime.handle(telemetry_request(TelemetryMode::Binary, 1, 100), 100).reason ==
+          Reason::NotReady);
+
+    runtime.start();
+    // Standby switching: Off -> Binary -> Text without acquiring driving lease.
+    auto res = runtime.handle(telemetry_request(TelemetryMode::Binary, 2, 100), 100);
+    CHECK(res.code == ResultCode::Applied);
+    CHECK(res.snapshot.telemetry_mode == TelemetryMode::Binary);
+    CHECK(res.snapshot.owner == Source::None);
+    CHECK(runtime.telemetry_mode() == TelemetryMode::Binary);
+
+    // Calibrating mode allows telemetry switching without interrupting calibration.
+    FakeCalibratingMotors motors;
+    motors.expected_generation = 1;
+    step_motor_lifecycle(runtime, motors, healthy(110), 0.01f, 110, 1, false);
+    CHECK(runtime.handle(request(Action::Calibrate, 3, 110), 110).code == ResultCode::Applied);
+    step_motor_lifecycle(runtime, motors, healthy(112), 0.01f, 112, 1, false);
+    CHECK(runtime.snapshot(112).mode == Mode::Calibrating);
+    res = runtime.handle(telemetry_request(TelemetryMode::Text, 4, 115), 115);
+    CHECK(res.code == ResultCode::Applied && res.snapshot.mode == Mode::Calibrating &&
+          res.snapshot.telemetry_mode == TelemetryMode::Text);
+
+    motors.cal = CalibrationState::Ready;
+    step_motor_lifecycle(runtime, motors, healthy(120), 0.01f, 120, 1, false);
+    CHECK(runtime.snapshot(120).mode == Mode::Standby);
+
+    // Balancing mode allows telemetry switching without disarming or perturbing control.
+    CHECK(runtime.handle(request(Action::Arm, 5, 125), 125).code == ResultCode::Applied);
+    res = runtime.handle(telemetry_request(TelemetryMode::Binary, 6, 130), 130);
+    CHECK(res.code == ResultCode::Applied && res.snapshot.mode == Mode::Balancing &&
+          res.snapshot.telemetry_mode == TelemetryMode::Binary);
+
+    // Emergency-latched Fault mode still allows fresh SetTelemetry (submitted_generation ==
+    // generation) so an operator in Binary mode can switch console back to Text, while rejecting
+    // stale pre-emergency queued requests and preserving Fault::Emergency.
+    CHECK(runtime.handle_guarded(telemetry_request(TelemetryMode::Text, 7, 135), 135, 1, 2, true)
+              .reason == Reason::Stale);
+    res = runtime.handle_guarded(telemetry_request(TelemetryMode::Text, 8, 136), 136, 2, 2, true);
+    CHECK(res.code == ResultCode::Applied);
+    CHECK(res.snapshot.mode == Mode::Fault && res.snapshot.fault == Fault::Emergency);
+    CHECK(res.snapshot.telemetry_mode == TelemetryMode::Text);
+}
+
 int main(int argc, char **argv)
 {
     CHECK(argc == 2);
@@ -627,7 +686,8 @@ int main(int argc, char **argv)
                  {"calibration_lifecycle", calibration_lifecycle},
                  {"calibration_abort", calibration_abort},
                  {"online_tuning_pid", online_tuning_pid},
-                 {"online_tuning_lqr_and_guards", online_tuning_lqr_and_guards}};
+                 {"online_tuning_lqr_and_guards", online_tuning_lqr_and_guards},
+                 {"telemetry_mode_switching", telemetry_mode_switching}};
 
     for (const auto &test : cases)
     {

@@ -108,6 +108,30 @@ ParseResult parse_request(std::string_view line, CommandContext context)
         }
         request.action = Action::SetParam;
     }
+    else if (tokens[0] == "telemetry")
+    {
+        if (count != 2)
+        {
+            return {};
+        }
+        if (tokens[1] == "off")
+        {
+            request.telemetry_mode = TelemetryMode::Off;
+        }
+        else if (tokens[1] == "text")
+        {
+            request.telemetry_mode = TelemetryMode::Text;
+        }
+        else if (tokens[1] == "binary")
+        {
+            request.telemetry_mode = TelemetryMode::Binary;
+        }
+        else
+        {
+            return {};
+        }
+        request.action = Action::SetTelemetry;
+    }
     else
     {
         if (count != 1)
@@ -151,7 +175,7 @@ ParseResult parse_request(std::string_view line, CommandContext context)
 const char *help_text()
 {
     return "help | status | acquire | release | drive <m/s> <rad/s> | stop | set <param> <val> | "
-           "calibrate | arm | disarm | emergency | reset\n"
+           "telemetry <off|text|binary> | calibrate | arm | disarm | emergency | reset\n"
            "Demo only: motors disabled. stop clears the driving lease; reacquire before drive.\n"
            "Send drive periodically to renew the lease. Enable local echo in your terminal.\n";
 }
@@ -238,6 +262,20 @@ const char *source_name(Source source)
     return "unknown";
 }
 
+const char *telemetry_mode_name(TelemetryMode mode)
+{
+    switch (mode)
+    {
+    case TelemetryMode::Off:
+        return "off";
+    case TelemetryMode::Text:
+        return "text";
+    case TelemetryMode::Binary:
+        return "binary";
+    }
+    return "unknown";
+}
+
 bool format_result(const Result &result, char *buffer, std::size_t capacity)
 {
     if (!buffer || capacity == 0)
@@ -248,13 +286,13 @@ bool format_result(const Result &result, char *buffer, std::size_t capacity)
     const int written = std::snprintf(
         buffer, capacity,
         "result id=%lu %s reason=%s mode=%s ready=%u owner=%s session=%lu "
-        "speed=%.4f yaw_rate=%.4f output=%s fault=%s\n",
+        "speed=%.4f yaw_rate=%.4f output=%s fault=%s telemetry=%s\n",
         static_cast<unsigned long>(result.request_id),
         result.code == ResultCode::Applied ? "applied" : "rejected", reason_name(result.reason),
         mode_name(s.mode), static_cast<unsigned>(s.ready), source_name(s.owner),
         static_cast<unsigned long>(s.owner_session), static_cast<double>(s.reference.speed_mps),
         static_cast<double>(s.reference.yaw_rate_radps), s.motors.enabled ? "enabled" : "disabled",
-        fault_name(s.fault));
+        fault_name(s.fault), telemetry_mode_name(s.telemetry_mode));
     return written >= 0 && static_cast<std::size_t>(written) < capacity;
 }
 } // namespace robot

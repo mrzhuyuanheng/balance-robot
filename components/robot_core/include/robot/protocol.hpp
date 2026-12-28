@@ -20,6 +20,7 @@ const char *mode_name(Mode mode);
 const char *reason_name(Reason reason);
 const char *fault_name(Fault fault);
 const char *source_name(Source source);
+const char *telemetry_mode_name(TelemetryMode mode);
 // Returns false when the caller's buffer cannot hold the entire frame.
 bool format_result(const Result &result, char *buffer, std::size_t capacity);
 

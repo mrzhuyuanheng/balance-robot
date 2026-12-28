@@ -43,11 +43,19 @@ enum class Action
     Drive,
     Stop,
     SetParam,
+    SetTelemetry,
     Calibrate,
     Arm,
     Disarm,
     Emergency,
     Reset
+};
+
+enum class TelemetryMode
+{
+    Off,
+    Text,
+    Binary
 };
 
 enum class TuningParam
@@ -153,6 +161,7 @@ struct Request
     MotionReference reference;
     TuningParam param = TuningParam::None;
     float param_value = 0;
+    TelemetryMode telemetry_mode = TelemetryMode::Text;
 };
 
 struct ControlOutput
@@ -179,6 +188,7 @@ struct Snapshot
     RobotState state;
     MotorCommand motors;
     float pitch_offset_rad = 0;
+    TelemetryMode telemetry_mode = TelemetryMode::Text;
     bool ready = false;
     TimeUs updated_us = 0;
 };

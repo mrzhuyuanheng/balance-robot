@@ -8,7 +8,7 @@
 4. `robot_core/loop_cadence.cpp`、`imu_conditioner.cpp`、`wheel_tracker.cpp`、`complementary_filter.cpp`与`state_estimator.cpp`：单所有者1kHz/200Hz分频节拍、右手正交IMU映射与静止零偏校准、单次读取编码器多圈展开/零速可归零轮速追踪与姿态/状态组合，与寄存器分离。
 5. `robot_core/pid_controller.cpp`、`lqr_controller.cpp`、`control_math.cpp`：策略和转矩分配。
 6. `robot_core/runtime.cpp`、`command_arbiter.cpp`：状态和驾驶权；应用任务是唯一所有者。
-7. `robot_core/line_protocol.cpp`、`protocol.cpp`、`diagnostic_protocol.cpp`：组行/解析/格式化。
+7. `robot_core/line_protocol.cpp`、`protocol.cpp`、`diagnostic_protocol.cpp`、`telemetry_protocol.cpp`：ASCII组行/解析/文本格式化与小端COBS+CRC16紧凑二进制遥测编解码/链路跟踪。
 8. `robot_app/uart_console.cpp`负责RX/TX任务；`robot_drivers/uart_transport.cpp`只负责字节IO。
 
 算法/协议头文件不含IDF。仅robot_drivers、BSP、app依赖硬件；驱动不反向依赖app。
@@ -23,6 +23,7 @@ ctest --test-dir build-host --output-on-failure
 python3 tools/format.py --check
 ./build-host/robot_demo
 ./build-host/robot_sitl
+./build-host/robot_sitl --bin /tmp/v4_sitl_telemetry.cobs
 ```
 
 主机编译真实core和设备寄存器逻辑；IDF设备传输由替身隔离。模拟演示按输入事件推进，不是物理实时仿真。

@@ -76,10 +76,19 @@ Result SitlHarness::send_command(std::string_view line)
 {
     ++sequence_;
     const auto parsed = parse_request(line, {Source::Serial, 1, sequence_, sequence_, now_us_});
-    if (!parsed.ok)
+    if (parsed.ok == false)
     {
-        return {sequence_, ResultCode::Rejected, Reason::InvalidArgument,
-                runtime_.snapshot(now_us_)};
+        const Result rejected{sequence_, ResultCode::Rejected, Reason::InvalidArgument,
+                              runtime_.snapshot(now_us_)};
+        if (rejected.snapshot.telemetry_mode == TelemetryMode::Binary)
+        {
+            std::uint8_t wire[kTelemetryMaxWireSize] = {};
+            ReplyTelemetryFrame rf{boot_session_, reply_seq_++,   now_us_,
+                                   true,          Action::Status, rejected};
+            const std::size_t n = encode_reply_telemetry(rf, wire, sizeof(wire));
+            binary_wire_.insert(binary_wire_.end(), wire, wire + n);
+        }
+        return rejected;
     }
     if (parsed.request.action == Action::Emergency)
     {
@@ -95,6 +104,21 @@ Result SitlHarness::send_command(std::string_view line)
         motors_.disable();
     }
     latest_command_ = motors_.command();
+    if (result.snapshot.telemetry_mode == TelemetryMode::Binary)
+    {
+        std::uint8_t wire[kTelemetryMaxWireSize] = {};
+        if (parsed.request.action != Action::Emergency)
+        {
+            ReplyTelemetryFrame ack{boot_session_, reply_seq_++,          now_us_,
+                                    false,         parsed.request.action, result};
+            const std::size_t n_ack = encode_reply_telemetry(ack, wire, sizeof(wire));
+            binary_wire_.insert(binary_wire_.end(), wire, wire + n_ack);
+        }
+        ReplyTelemetryFrame fin{boot_session_, reply_seq_++,          now_us_,
+                                true,          parsed.request.action, result};
+        const std::size_t n_fin = encode_reply_telemetry(fin, wire, sizeof(wire));
+        binary_wire_.insert(binary_wire_.end(), wire, wire + n_fin);
+    }
     return result;
 }
 
@@ -134,6 +158,103 @@ void SitlHarness::advance_ms(unsigned duration_ms, double external_pitch_torque_
             latest_command_ =
                 step_motor_lifecycle(runtime_, motors_, latest_state_, slice.slow_dt_s, now_us_,
                                      permit_generation_, emergency_latched_);
+
+            if (runtime_.telemetry_mode() == TelemetryMode::Binary)
+            {
+                std::uint8_t wire[kTelemetryMaxWireSize] = {};
+                if (binary_slow_ticks_ % 4 == 0)
+                {
+                    FastTelemetryFrame ff;
+                    ff.boot_session = boot_session_;
+                    ff.sequence = fast_seq_++;
+                    ff.timestamp_us = now_us_;
+                    if (raw_imu.valid)
+                    {
+                        ff.flags |= fast_flags::kImuValid;
+                    }
+                    if (attitude.valid)
+                    {
+                        ff.flags |= fast_flags::kAttitudeValid;
+                    }
+                    if (body_imu.valid)
+                    {
+                        ff.flags |= fast_flags::kBodyCalibrated;
+                    }
+                    if (latest_m0_.valid)
+                    {
+                        ff.flags |= fast_flags::kM0Valid;
+                    }
+                    if (latest_m1_.valid)
+                    {
+                        ff.flags |= fast_flags::kM1Valid;
+                    }
+                    if (latest_state_.valid)
+                    {
+                        ff.flags |= fast_flags::kVehicleStateValid;
+                    }
+                    if (motors_.command().enabled)
+                    {
+                        ff.flags |= fast_flags::kControlEnabled;
+                    }
+                    if (motor_fb.valid)
+                    {
+                        ff.flags |= fast_flags::kMotorCurrentValid;
+                    }
+                    const auto &imu_src = body_imu.valid ? body_imu : raw_imu;
+                    ff.imu_age_us = (now_us_ >= raw_imu.captured_us)
+                                        ? static_cast<std::uint16_t>(now_us_ - raw_imu.captured_us)
+                                        : 0;
+                    const TimeUs oldest_enc = (latest_m0_.captured_us < latest_m1_.captured_us)
+                                                  ? latest_m0_.captured_us
+                                                  : latest_m1_.captured_us;
+                    ff.encoder_age_us = (now_us_ >= oldest_enc)
+                                            ? static_cast<std::uint16_t>(now_us_ - oldest_enc)
+                                            : 0;
+                    ff.acceleration_mps2 = imu_src.acceleration_mps2;
+                    ff.gyro_radps = imu_src.gyro_radps;
+                    ff.roll_rad = attitude.roll_rad;
+                    ff.pitch_rad = attitude.pitch_rad;
+                    ff.m0_angle_rad = latest_m0_.angle_rad;
+                    ff.m1_angle_rad = latest_m1_.angle_rad;
+                    ff.m0_speed_radps = wheel_fb.left_speed_radps;
+                    ff.m1_speed_radps = wheel_fb.right_speed_radps;
+                    ff.position_m = latest_state_.position_m;
+                    ff.speed_mps = latest_state_.speed_mps;
+                    ff.left_torque_nm = motors_.command().left_nm;
+                    ff.right_torque_nm = motors_.command().right_nm;
+                    ff.left_iq_a = motor_fb.left_iq_a;
+                    ff.right_iq_a = motor_fb.right_iq_a;
+                    const std::size_t n = encode_fast_telemetry(ff, wire, sizeof(wire));
+                    binary_wire_.insert(binary_wire_.end(), wire, wire + n);
+                }
+                if (binary_slow_ticks_ % 40 == 0)
+                {
+                    const auto snap = runtime_.snapshot(now_us_);
+                    SystemTelemetryFrame sys;
+                    sys.boot_session = boot_session_;
+                    sys.sequence = sys_seq_++;
+                    sys.timestamp_us = now_us_;
+                    sys.flags =
+                        sys_flags::kBusesInit | sys_flags::kImuEndpointInit |
+                        sys_flags::kM0EndpointInit | sys_flags::kM1EndpointInit |
+                        sys_flags::kImuChipInit |
+                        (imu_conditioner_.calibrated() ? sys_flags::kImuBiasCalibrated : 0u) |
+                        (motors_.ready() ? sys_flags::kMotorsReady : 0u);
+                    sys.mode = snap.mode;
+                    sys.fault = snap.fault;
+                    sys.owner = snap.owner;
+                    sys.calibration = motors_.calibration_state();
+                    sys.m0_magnet_status = latest_m0_.magnet_status;
+                    sys.m1_magnet_status = latest_m1_.magnet_status;
+                    sys.cmd_speed_mps = snap.reference.speed_mps;
+                    sys.cmd_yaw_rate_radps = snap.reference.yaw_rate_radps;
+                    sys.pitch_offset_rad = snap.pitch_offset_rad;
+                    sys.slow_dt_us = static_cast<std::uint16_t>(slice.slow_dt_s * 1000000.0f);
+                    const std::size_t n = encode_system_telemetry(sys, wire, sizeof(wire));
+                    binary_wire_.insert(binary_wire_.end(), wire, wire + n);
+                }
+                ++binary_slow_ticks_;
+            }
 
             if (record_slow_frames)
             {

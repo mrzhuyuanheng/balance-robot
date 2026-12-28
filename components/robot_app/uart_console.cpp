@@ -2,6 +2,7 @@
 #include "robot/line_protocol.hpp"
 #include "robot/diagnostic_protocol.hpp"
 #include "robot/protocol.hpp"
+#include "robot/telemetry_protocol.hpp"
 #include "sdkconfig.h"
 #include "esp_check.h"
 #include "esp_timer.h"
@@ -13,6 +14,17 @@ namespace robot
 {
 namespace
 {
+#if CONFIG_ROBOT_V4_READONLY_DIAGNOSTICS
+constexpr TelemetryMode initial_wire_mode = TelemetryMode::Text;
+#else
+constexpr TelemetryMode initial_wire_mode = TelemetryMode::Off;
+#endif
+
+TimeUs console_now_us()
+{
+    return static_cast<TimeUs>(esp_timer_get_time());
+}
+
 void send_text(ByteTransport &transport, const char *text)
 {
     // Only this low-priority task may wait for UART TX buffer space.
@@ -26,7 +38,7 @@ void post_text(ConsoleChannels &channels, const char *text)
     xQueueSend(channels.text, &frame, 0); // Notices may drop; never delays RX.
 }
 
-void send_reply(ByteTransport &transport, const CommandReply &reply)
+void send_text_reply(ByteTransport &transport, const CommandReply &reply)
 {
     char frame[768];
     if (reply.action != Action::Emergency)
@@ -51,10 +63,78 @@ void send_reply(ByteTransport &transport, const CommandReply &reply)
     }
 }
 
+void send_binary_notice(ByteTransport &transport, std::uint16_t boot_session,
+                        std::uint16_t &notice_seq, const char *text)
+{
+    std::size_t len = std::strlen(text);
+    while (len > 0 && (text[len - 1] == '\n' || text[len - 1] == '\r'))
+    {
+        --len;
+    }
+    if (len > kTelemetryMaxPayloadSize)
+    {
+        len = kTelemetryMaxPayloadSize;
+    }
+    std::uint8_t wire[kTelemetryMaxWireSize] = {};
+    const std::size_t wire_len =
+        encode_notice_telemetry(boot_session, notice_seq++, console_now_us(),
+                                std::string_view(text, len), wire, sizeof(wire));
+    if (wire_len > 0)
+    {
+        transport.write_bytes(wire, wire_len);
+    }
+}
+
+void send_binary_reply(ByteTransport &transport, std::uint16_t boot_session,
+                       std::uint16_t &reply_seq, std::uint16_t &notice_seq,
+                       const CommandReply &reply)
+{
+    std::uint8_t wire[kTelemetryMaxWireSize] = {};
+    const TimeUs ts =
+        reply.result.snapshot.updated_us != 0 ? reply.result.snapshot.updated_us : console_now_us();
+
+    if (reply.action != Action::Emergency)
+    {
+        ReplyTelemetryFrame ack;
+        ack.boot_session = boot_session;
+        ack.sequence = reply_seq++;
+        ack.timestamp_us = ts;
+        ack.is_final_result = false;
+        ack.action = reply.action;
+        ack.result = reply.result;
+        const std::size_t n = encode_reply_telemetry(ack, wire, sizeof(wire));
+        if (n > 0)
+        {
+            transport.write_bytes(wire, n);
+        }
+    }
+
+    ReplyTelemetryFrame fin;
+    fin.boot_session = boot_session;
+    fin.sequence = reply_seq++;
+    fin.timestamp_us = ts;
+    fin.is_final_result = true;
+    fin.action = reply.action;
+    fin.result = reply.result;
+    const std::size_t n = encode_reply_telemetry(fin, wire, sizeof(wire));
+    if (n > 0)
+    {
+        transport.write_bytes(wire, n);
+    }
+
+    if (reply.action == Action::Help)
+    {
+        send_binary_notice(
+            transport, boot_session, notice_seq,
+            "cmds: help status acquire release drive stop set telemetry calibrate arm disarm "
+            "emergency reset");
+    }
+}
+
 void send_diagnostics(ByteTransport &transport, const DiagnosticFrame &frame)
 {
     char text[1024];
-    if (format_diagnostics(frame, static_cast<TimeUs>(esp_timer_get_time()), text, sizeof(text)))
+    if (format_diagnostics(frame, console_now_us(), text, sizeof(text)))
     {
         transport.write(text);
     }
@@ -64,6 +144,10 @@ void transmit_task(void *argument)
 {
     auto &channels = *static_cast<ConsoleChannels *>(argument);
     auto &transport = *channels.transport;
+    TelemetryMode wire_mode = initial_wire_mode;
+    std::uint16_t reply_seq = 0;
+    std::uint16_t notice_seq = 0;
+
     send_text(transport, "\nevent board=dengfoc_v4 physical_outputs=disabled uart=115200\n");
 #if CONFIG_ROBOT_V4_READONLY_DIAGNOSTICS
     send_text(
@@ -71,28 +155,79 @@ void transmit_task(void *argument)
         "event sensors=bmi160,as5600 coordinates=native calibration=none state=unavailable\n");
 #endif
     send_text(transport, help_text());
+
     while (true)
     {
         CommandReply reply;
         if (xQueueReceive(channels.emergency_reply, &reply, 0) == pdTRUE)
         {
-            send_reply(transport, reply);
+            wire_mode = reply.result.snapshot.telemetry_mode;
+            if (wire_mode == TelemetryMode::Binary)
+            {
+                send_binary_reply(transport, channels.boot_session, reply_seq, notice_seq, reply);
+            }
+            else
+            {
+                send_text_reply(transport, reply);
+            }
         }
-        // Bound work per iteration so notices and diagnostics cannot starve.
+        // Always drain command replies before telemetry so high-rate streams never starve control
+        // acknowledgments.
         for (unsigned i = 0; i < 8 && xQueueReceive(channels.replies, &reply, 0) == pdTRUE; ++i)
         {
-            send_reply(transport, reply);
+            wire_mode = reply.result.snapshot.telemetry_mode;
+            if (wire_mode == TelemetryMode::Binary)
+            {
+                send_binary_reply(transport, channels.boot_session, reply_seq, notice_seq, reply);
+            }
+            else
+            {
+                send_text_reply(transport, reply);
+            }
             xSemaphoreGive(channels.reply_slots);
         }
         TextFrame notice;
         for (unsigned i = 0; i < 8 && xQueueReceive(channels.text, &notice, 0) == pdTRUE; ++i)
         {
-            send_text(transport, notice.text);
+            if (wire_mode == TelemetryMode::Binary)
+            {
+                send_binary_notice(transport, channels.boot_session, notice_seq, notice.text);
+            }
+            else
+            {
+                send_text(transport, notice.text);
+            }
         }
         DiagnosticFrame diagnostics;
-        if (xQueueReceive(channels.diagnostics, &diagnostics, 0) == pdTRUE)
+        if (xQueueReceive(channels.diagnostics, &diagnostics, 0) == pdTRUE &&
+            wire_mode == TelemetryMode::Text)
         {
             send_diagnostics(transport, diagnostics);
+        }
+        SystemTelemetryFrame sys_frame;
+        if (xQueueReceive(channels.system_telemetry, &sys_frame, 0) == pdTRUE &&
+            wire_mode == TelemetryMode::Binary)
+        {
+            std::uint8_t wire[kTelemetryMaxWireSize] = {};
+            const std::size_t n = encode_system_telemetry(sys_frame, wire, sizeof(wire));
+            if (n > 0)
+            {
+                transport.write_bytes(wire, n);
+            }
+        }
+        FastTelemetryFrame fast_frame;
+        for (unsigned i = 0;
+             i < 4 && xQueueReceive(channels.fast_telemetry, &fast_frame, 0) == pdTRUE; ++i)
+        {
+            if (wire_mode == TelemetryMode::Binary)
+            {
+                std::uint8_t wire[kTelemetryMaxWireSize] = {};
+                const std::size_t n = encode_fast_telemetry(fast_frame, wire, sizeof(wire));
+                if (n > 0)
+                {
+                    transport.write_bytes(wire, n);
+                }
+            }
         }
         vTaskDelay(pdMS_TO_TICKS(5));
     }

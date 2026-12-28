@@ -17,5 +17,11 @@ public:
     // TX context only; may wait. True means all bytes accepted by transport,
     // not acknowledged by a remote application. No unbounded zero-progress retries.
     virtual bool write(std::string_view frame) = 0;
+
+    bool write_bytes(const std::uint8_t *bytes, std::size_t size)
+    {
+        return bytes != nullptr &&
+               write(std::string_view(reinterpret_cast<const char *>(bytes), size));
+    }
 };
 } // namespace robot

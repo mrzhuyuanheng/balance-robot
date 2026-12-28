@@ -15,6 +15,7 @@ struct RuntimeConfig
     float max_tick_dt_s = 0;
     float wheel_torque_limit_nm = 0;
     float max_tilt_rad = 0;
+    TelemetryMode initial_telemetry = TelemetryMode::Text;
 };
 
 class Runtime
@@ -37,6 +38,11 @@ public:
     float pitch_offset_rad() const
     {
         return state_.pitch_offset_rad;
+    }
+
+    TelemetryMode telemetry_mode() const
+    {
+        return state_.telemetry_mode;
     }
 
 private:

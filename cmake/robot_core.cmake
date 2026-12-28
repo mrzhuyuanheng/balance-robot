@@ -12,7 +12,8 @@ add_library(robot_core
     components/robot_core/diagnostic_protocol.cpp
     components/robot_core/loop_cadence.cpp
     components/robot_core/wheel_tracker.cpp
-    components/robot_core/imu_conditioner.cpp)
+    components/robot_core/imu_conditioner.cpp
+    components/robot_core/telemetry_protocol.cpp)
 target_include_directories(robot_core PUBLIC components/robot_core/include)
 target_compile_options(robot_core PRIVATE -Wall -Wextra -Wpedantic -Werror)
 

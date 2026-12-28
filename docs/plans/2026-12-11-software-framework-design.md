@@ -1,7 +1,7 @@
 # 二轮平衡车软件设计
 
-更新：2026-12-25。目标硬件仅 DengFOC V4、BMI160、双 AS5600、2208直驱电机。
-当前：硬件只读诊断、CPU1双速率单线程调度（1kHz快环/200Hz慢环）、IMU坐标/静止零偏预处理、编码器多圈展开与轮速追踪、互补姿态滤波、待机态Request在线调参、显式可中止校准与倾倒保护状态机；没有真实电机输出或实车平衡验证。
+更新：2026-12-28。目标硬件仅 DengFOC V4、BMI160、双 AS5600、2208直驱电机。
+当前：硬件只读诊断、CPU1双速率单线程调度（1kHz快环/200Hz慢环）、IMU坐标/静止零偏预处理、编码器多圈展开与轮速追踪、互补姿态滤波、待机态Request在线调参、紧凑二进制遥测协议（COBS+CRC16-CCITT）、显式可中止校准与倾倒保护状态机；没有真实电机输出或实车平衡验证。
 本文件维护当前设计；完成情况以 `docs/implementation-status.md` 为准。历史方案见Git与discussion。
 
 ## 1. 结构：四个组件
@@ -10,7 +10,7 @@
 |---|---|---|
 | dengfoc_v4 | foc a9491a8的BSP原样快照：引脚、公共门控、双I²C | ESP-IDF；保留LICENSE/NOTICE |
 | robot_drivers | Bmi160、As5600、单设备I²C寄存器适配、UART字节收发、V4资源入口 | BSP/IDF与core接口；不依赖app |
-| robot_core | SI数据、滤波、状态组合、PID/LQR、运行监督、驾驶权、文本协议 | 纯C++17，不含ESP-IDF/FreeRTOS头 |
+| robot_core | SI数据、滤波、状态组合、PID/LQR、运行监督、驾驶权、文本与COBS二进制协议 | 纯C++17，不含ESP-IDF/FreeRTOS头 |
 | robot_app | 唯一应用对象、周期/请求编排、独立RX/TX、值快照 | 装配core和drivers |
 
 main只调用start_app。小职责以文件分开，不再各建只有一两个头文件的IDF组件。
@@ -30,6 +30,7 @@ main只调用start_app。小职责以文件分开，不再各建只有一两个�
 | wheel_tracker.hpp / WheelTracker | 单圈[0,2pi)多圈展开、零速可归零轮速滤波、漏采/跳变拒绝、双轮年龄与时间差校验 | core纯C++实现，单次读取喂给诊断/控制/未来FOC |
 | imu_conditioner.hpp / ImuConditioner | 右手正交轴映射（det=+1）、静止陀螺零偏采集与晃动重采、机械平衡零点偏置 | core纯C++实现，固件ImuMountConfig待实车确认 |
 | loop_cadence.hpp / LoopCadence | 单所有者快/慢环分频节拍与真实dt核算 | 1kHz快环+200Hz慢环，跨回退时钟自动重置 |
+| telemetry_protocol.hpp / TelemetryDecoder | 小端定长二进制帧、CRC16-CCITT、COBS定界、有效位掩码与重启/丢包链路跟踪 | FastState(88B@50Hz)＋SystemHealth(48B@5Hz)＋应答/通知，固件与SITL共用 |
 
 不处处增加virtual：StateEstimator为一个具体状态组合器，板级为明确V4Board。
 RegisterIO仅表示一个设备的寄存器端点，不存在数字设备槽位/全局注册表。
@@ -99,9 +100,11 @@ EmergencyStop为原子只撤销锁存，无恢复/enable API；RX触发先撤销
 
 ByteTransport只做字节收发；LineProtocol只做组行/解析；RequestSink只做请求接纳。
 UART0目前唯一实现，115200/8N1。RX和TX分离，TX唯一普通运行期写者，SDK普通日志在启动前关闭/丢弃；ROM/panic例外。
-正常请求有界入队、预留最终回复额度；TX输出accepted/result。busy和解析错误通知最佳努力，饱和可丢；
-emergency独立覆盖邮箱，只保证最后事件的回复。传输故障/断线不保证远端收到结果，客户端按id/超时处理。
-快照按值复制到覆盖邮箱，不让TX访问传感器或控制对象。协议/诊断格式化在core，可主机测试。
+下行控制始终保持可读ASCII行命令（含`telemetry <off|text|binary>`切换与`emergency`直达旁路）；上行输出按`TelemetryMode`切换：
+- `Off`/`Text`模式输出可读文本应答，其中`Text`模式额外输出约1Hz原生诊断行（`CONFIG_ROBOT_V4_READONLY_DIAGNOSTICS`决定启动初始为`Text`或`Off`）。
+- `Binary`模式将全部上行帧统一为COBS（`0x00`定界）＋CRC-16/CCITT-FALSE小端数据包，严禁文本换行与二进制字节裸混编：`FastState`（88B线长，50Hz，4400B/s）、`SystemHealth`（48B线长，5Hz，240B/s）、`CommandReply`（42B线长，优先于遥测排空）与`EventNotice`，持续遥测合计4640B/s（约占115200串口容量40.3%）。
+正常请求有界入队、预留最终回复额度；TX优先排空`emergency_reply`与`replies`再发遥测。CPU1投递高频`FastState`使用有界非阻塞队列（满队立即丢弃并累加`telemetry_dropped`写入`SystemHealth`，绝不阻塞控制循环）；未标定或未测物理量（如`NullMotors`电流、未接母线电压、未标定车体坐标）通过显式`flags`位保持0，绝不伪装成有效0值。
+`TelemetryLinkTracker`按`boot_session`、各主题独立回绕`uint16`序号与设备单调微秒时间戳识别丢包、拒绝乱序/重复并在MCU重启时自动切分新时间段。传输故障/断线不保证远端收到结果，客户端按id/超时处理。
 
 UART RX/TX固定在CPU0，唯一控制所有者任务robot_app固定在CPU1，按1ms基准周期（1kHz快环+5分频200Hz慢环）运行。
 每1ms快环检查急停锁存、单次读取双AS5600、更新WheelTracker并服务MotorIO；每5ms慢环在同一线程串行读取I²C0上的BMI160、运行滤波/状态组合/请求处理与Runtime::tick，无需跨任务I²C锁。

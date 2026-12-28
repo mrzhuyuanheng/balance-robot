@@ -14,6 +14,7 @@ struct ScenarioRun
     const char *id = "";
     const char *title = "";
     std::vector<SitlFrame> frames;
+    std::vector<std::uint8_t> binary_wire;
 };
 
 void tune_pid_defaults(SitlHarness &sitl)
@@ -38,7 +39,7 @@ ScenarioRun run_pid_disturbance()
     sitl.advance_ms(2000, 0, true);
     sitl.advance_ms(60, 0.065, true);
     sitl.advance_ms(3940, 0, true);
-    return {"pid_disturbance", "PID: +6deg 起立与外力脉冲恢复", sitl.frames()};
+    return {"pid_disturbance", "PID: +6deg 起立与外力脉冲恢复", sitl.frames(), {}};
 }
 
 ScenarioRun run_lqr_origin()
@@ -58,11 +59,12 @@ ScenarioRun run_lqr_origin()
         sitl.send_command(cmd);
     }
     sitl.plant().release_hold();
+    sitl.send_command("telemetry binary");
     sitl.send_command("arm");
     sitl.advance_ms(2000, 0, true);
     sitl.advance_ms(60, 0.065, true);
     sitl.advance_ms(3940, 0, true);
-    return {"lqr_origin", "LQR: +6deg 起立、抗扰与位置回归原点", sitl.frames()};
+    return {"lqr_origin", "LQR: +6deg 起立、抗扰与位置回归原点", sitl.frames(), sitl.binary_wire()};
 }
 
 ScenarioRun run_pid_drive_turn()
@@ -83,7 +85,7 @@ ScenarioRun run_pid_drive_turn()
     }
     sitl.send_command("stop");
     sitl.advance_ms(2600, 0, true);
-    return {"pid_drive_turn", "PID: 弧线行驶 (0.22 m/s, 0.60 rad/s) 与停车", sitl.frames()};
+    return {"pid_drive_turn", "PID: 弧线行驶 (0.22 m/s, 0.60 rad/s) 与停车", sitl.frames(), {}};
 }
 
 ScenarioRun run_tilt_cutoff()
@@ -98,7 +100,7 @@ ScenarioRun run_tilt_cutoff()
     sitl.advance_ms(800, 0, true);
     sitl.advance_ms(350, 0.45, true);
     sitl.advance_ms(850, 0, true);
-    return {"tilt_cutoff", "安全保护: 强外力击倒触发 Fault::Tilt 自动切输出", sitl.frames()};
+    return {"tilt_cutoff", "安全保护: 强外力击倒触发 Fault::Tilt 自动切输出", sitl.frames(), {}};
 }
 
 bool write_json(const char *path, const std::vector<ScenarioRun> &runs,
@@ -185,6 +187,23 @@ int main(int argc, char **argv)
             std::fprintf(stderr, "Failed to write JSON to %s\n", argv[2]);
             return 1;
         }
+    }
+    else if (argc == 3 && std::strcmp(argv[1], "--bin") == 0)
+    {
+        std::FILE *fp = std::fopen(argv[2], "wb");
+        if (!fp)
+        {
+            std::fprintf(stderr, "Failed to open %s\n", argv[2]);
+            return 1;
+        }
+        const auto &wire = runs[1].binary_wire;
+        const bool ok = std::fwrite(wire.data(), 1, wire.size(), fp) == wire.size();
+        std::fclose(fp);
+        if (!ok)
+        {
+            return 1;
+        }
+        std::printf("Wrote %zu COBS binary telemetry bytes to %s\n", wire.size(), argv[2]);
     }
     return 0;
 }

@@ -8,6 +8,8 @@
 #include "robot/protocol.hpp"
 #include "robot/runtime.hpp"
 #include "robot/state_estimator.hpp"
+#include "robot/telemetry_protocol.hpp"
+#include <cstdint>
 #include <string_view>
 #include <vector>
 
@@ -121,6 +123,16 @@ public:
         return frames_;
     }
 
+    const std::vector<std::uint8_t> &binary_wire() const
+    {
+        return binary_wire_;
+    }
+
+    void clear_binary_wire()
+    {
+        binary_wire_.clear();
+    }
+
     TimeUs now_us() const
     {
         return now_us_;
@@ -144,8 +156,14 @@ private:
     TimeUs now_us_ = 1000;
     std::uint32_t sequence_ = 0;
     std::uint32_t permit_generation_ = 1;
+    std::uint16_t boot_session_ = 0x5171u;
+    std::uint16_t fast_seq_ = 0;
+    std::uint16_t sys_seq_ = 0;
+    std::uint16_t reply_seq_ = 0;
+    unsigned binary_slow_ticks_ = 0;
     bool emergency_latched_ = false;
     std::vector<SitlFrame> frames_;
+    std::vector<std::uint8_t> binary_wire_;
 };
 
 } // namespace robot::sim
