@@ -83,3 +83,8 @@ foreach(case uncontrolled_fall pid_recovery_and_disturbance lqr_return_to_origin
              tilt_cutoff)
     add_test(NAME sitl.${case} COMMAND sitl_tests ${case})
 endforeach()
+
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+add_test(NAME pc.telemetry_workbench
+         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/pc_telemetry_tests.py
+                 $<TARGET_FILE:robot_sitl>)

@@ -10,6 +10,7 @@
 6. `robot_core/runtime.cpp`、`command_arbiter.cpp`：状态和驾驶权；应用任务是唯一所有者。
 7. `robot_core/line_protocol.cpp`、`protocol.cpp`、`diagnostic_protocol.cpp`、`telemetry_protocol.cpp`：ASCII组行/解析/文本格式化与小端COBS+CRC16紧凑二进制遥测编解码/链路跟踪。
 8. `robot_app/uart_console.cpp`负责RX/TX任务；`robot_drivers/uart_transport.cpp`只负责字节IO。
+9. `pc/telemetry_codec.py`、`recorder.py`、`workbench.py`：PC侧零外部依赖COBS+CRC16解码、`.cobs`录制/CSV导出、串口实时SSE桥接与三维/多曲线调试台（回放模式强制只读，禁止命令出口）。
 
 算法/协议头文件不含IDF。仅robot_drivers、BSP、app依赖硬件；驱动不反向依赖app。
 具体实现直接在app装配，不用工厂/注册表。模拟装配在tools/support，不进生产公共头文件。
@@ -24,6 +25,9 @@ python3 tools/format.py --check
 ./build-host/robot_demo
 ./build-host/robot_sitl
 ./build-host/robot_sitl --bin /tmp/v4_sitl_telemetry.cobs
+python3 -m pc.workbench sitl --export-html /tmp/v4_sitl_workbench.html --export-csv /tmp/v4_sitl.csv
+python3 -m pc.workbench replay -i /tmp/v4_sitl_telemetry.cobs --serve --port 8765
+python3 -m pc.workbench live -p /dev/ttyUSB0 --record /tmp/v4_live.cobs --port 8765
 ```
 
 主机编译真实core和设备寄存器逻辑；IDF设备传输由替身隔离。模拟演示按输入事件推进，不是物理实时仿真。

@@ -1,6 +1,6 @@
 # 当前实现清单
 
-更新：2026-12-28。阶段：完成CPU1双速率（1kHz/200Hz）调度、编码器多圈展开与测速追踪、IMU预处理、待机在线调参、纯C++17闭环SITL、紧凑二进制遥测协议（COBS+CRC16）及构建验证；尚未上板，没有真实电机输出。
+更新：2026-12-28。阶段：完成CPU1双速率（1kHz/200Hz）调度、编码器多圈展开与测速追踪、IMU预处理、待机在线调参、纯C++17闭环SITL、紧凑二进制遥测协议（COBS+CRC16）、PC端二进制解码/录制回放/三维与曲线调试台（`pc/`）及构建验证；尚未上板，没有真实电机输出。
 
 | 能力 | 已实现 | 仍需完成 |
 |---|---|---|
@@ -15,10 +15,10 @@
 | PID | 独立实现速度PI→目标前倾角、姿态PD→前进救车转矩、偏航P→差动；5项增益统一非负并通过SITL闭环验证 | 实车增益整定、目标斜坡、饱和反馈 |
 | LQR | 独立四状态零纵向参考反馈；simulation提供200Hz Joseph-DARE离线增益求解与闭环回归测试 | 实车物理参数辨识、移动参考/积分扩展和实车验证 |
 | 电机与校准生命周期 | MotorIO区分CalibrationState、start_calibration(generation)、disable、set_encoders；step_motor_lifecycle保证Standby/Fault关闭功率、显式calibrate可被disarm/emergency随时中止；NullMotors保持Unavailable永不输出 | 真实V4FocMotors双轴电流环、母线电压采样与Kt/Iq换算 |
-| 协议/传输 | ByteTransport、LineProtocol共用；支持`set <param> <val>`、`calibrate`及`telemetry <off|text|binary>`；`telemetry_protocol`实现小端COBS+CRC16-CCITT二进制帧（FastState 88B@50Hz、SystemHealth 48B@5Hz、CommandReply 42B、EventNotice）及流式解码/丢包重启跟踪；TX切换输出模式无裸混编；读错误清半帧；SDK日志隔离 | PC侧Foxglove/MCAP实时桥接、无线传输与实机串口负载测量 |
+| 协议/传输 | ByteTransport、LineProtocol共用；支持`set <param> <val>`、`calibrate`及`telemetry <off|text|binary>`；`telemetry_protocol`实现小端COBS+CRC16-CCITT二进制帧（FastState 88B@50Hz、SystemHealth 48B@5Hz、CommandReply 42B、EventNotice）及流式解码/丢包重启跟踪；TX切换输出模式无裸混编；读错误清半帧；SDK日志隔离 | Foxglove/MCAP可选扩展、无线传输与实机串口负载测量 |
 | 安全与倾倒保护 | RX独立旁路撤销GPIO12锁存/代次；Runtime要求正值max_tilt_rad，倒地禁止arm/reset，平衡超角立即切断输出并锁存Fault::Tilt | 实测倾倒角阈值、母线欠压保护、硬件急停/看门狗与关断时序 |
 | 诊断与高频遥测 | `Text`模式约1Hz原生诊断行；`Binary`模式CPU1非阻塞投递50Hz状态帧＋5Hz健康/背压帧（满队计数不阻塞控制，未测物理量有效位保持0） | 实机采集波形、丢包率与串口高波特率裕量验证 |
-| 主机模拟与SITL | tools/support提供命令流演示；simulation提供纯C++17二轮倒立摆非线性动力学、虚拟6轴IMU/12-bit编码器、1kHz/200Hz闭环SITL与COBS二进制流导出（`robot_sitl --bin`＋CTest），不进固件 | 实车采集数据回放与模型参数辨识 |
+| 主机模拟、SITL与PC调试台 | tools/support提供命令流演示；simulation提供纯C++17二轮倒立摆非线性动力学、虚拟6轴IMU/12-bit编码器、1kHz/200Hz闭环SITL与COBS二进制流导出；`pc/`提供零外部依赖Python二进制编解码（与C++逐字节一致）、`.cobs`原始录制/只读回放/诚实CSV导出、POSIX串口实时桥接与三维/多曲线交互调试台（只读回放物理阻断命令出口） | 实车采集数据回放、商家3MF/STL网格替换与模型参数辨识 |
 | 无线 | 仅保留来源类型/业务边界，无手柄、BLE、Wi-Fi实现 | 后续复用请求层接入，不在本轮扩大范围 |
 
 ## 运行边界

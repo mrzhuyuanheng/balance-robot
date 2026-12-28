@@ -14,7 +14,7 @@
 | robot_app | 唯一应用对象、周期/请求编排、独立RX/TX、值快照 | 装配core和drivers |
 
 main只调用start_app。小职责以文件分开，不再各建只有一两个头文件的IDF组件。
-生产固件不含DemoRobot与simulation。主机静止命令演示位于tools/support，纯C++17二轮倒立摆闭环SITL位于simulation/（仅ROBOT_HOST_BUILD构建）。
+生产固件不含DemoRobot、simulation与pc。主机静止命令演示位于tools/support，纯C++17二轮倒立摆闭环SITL位于simulation/，零第三方重型依赖的Python二进制遥测编解码、录制回放、实时串口桥接与三维/曲线调试台位于pc/（均不参与ESP32固件构建）。
 不引入插件注册、工厂、动态驱动选择或尚未实现的设备类。
 
 ## 2. 通用头文件和具体实现
