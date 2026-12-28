@@ -38,13 +38,16 @@ add_test(NAME safety.queue_saturation COMMAND queue_safety_tests)
 
 add_executable(board_tests board_tests.cpp
     ../components/robot_drivers/v4_board.cpp
+    ../components/robot_drivers/v4_output_permit.cpp
     ../components/dengfoc_v4/src/board_config.c
     ../components/dengfoc_v4/src/dengfoc_v4.c)
 target_include_directories(board_tests BEFORE PRIVATE board_stubs
-    ../components/robot_drivers/include ../components/dengfoc_v4/include)
+    ../components/robot_core/include ../components/robot_drivers/include
+    ../components/dengfoc_v4/include)
 target_compile_features(board_tests PRIVATE c_std_11)
 target_compile_options(board_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
-foreach(case disabled shared_buses partial_failure initialization_failure)
+foreach(case disabled shared_buses partial_failure initialization_failure
+             permit_atomic_gate permit_permanent_latch)
     add_test(NAME board.${case} COMMAND board_tests ${case})
 endforeach()
 
@@ -74,6 +77,15 @@ target_compile_options(telemetry_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
 foreach(case wire_budget_and_roundtrip fragmentation_and_coalescing corruption_and_resync
              link_drop_reorder_reboot sitl_binary_stream)
     add_test(NAME telemetry.${case} COMMAND telemetry_tests ${case})
+endforeach()
+
+add_executable(foc_adapter_tests foc_adapter_tests.cpp)
+target_link_libraries(foc_adapter_tests PRIVATE robot_core)
+target_compile_options(foc_adapter_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+foreach(case unconfigured_and_bad_stage nonblocking_dual_axis_calibration
+             instant_abort_disarm_and_emergency calibration_faults_rotor_stall_and_encoder_drop
+             torque_to_iq_and_stale_encoder_cutoff)
+    add_test(NAME foc.${case} COMMAND foc_adapter_tests ${case})
 endforeach()
 
 add_executable(sitl_tests sitl_tests.cpp)

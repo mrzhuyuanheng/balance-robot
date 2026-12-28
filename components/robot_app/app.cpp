@@ -13,6 +13,7 @@
 #include "robot/as5600.hpp"
 #include "robot/i2c_register_io.hpp"
 #include "robot/uart_transport.hpp"
+#include "robot/v4_output_permit.hpp"
 #include "sdkconfig.h"
 #include "esp_random.h"
 #include "esp_timer.h"
@@ -51,7 +52,8 @@ constexpr ImuBiasConfig default_imu_bias_config{200, 0.15f, 8.5f, 11.0f, 0.08f};
 constexpr AxisTrackerConfig diagnostic_axis_config{0.015f, 0.05f, 2.0f};
 constexpr TimeUs display_max_age_us = 100000; // Display only, not vehicle safety.
 ConsoleChannels channels;
-EmergencyStop emergency_stop(revoke_board_outputs, nullptr);
+V4OutputPermit board_permit;
+EmergencyStop emergency_stop(V4OutputPermit::revoke_callback, &board_permit);
 UartTransport uart;
 
 std::uint16_t age_u16(TimeUs now, TimeUs sample_us)
@@ -420,7 +422,7 @@ void start_app()
 {
     esp_log_set_vprintf(discard_sdk_log);
     esp_log_level_set("*", ESP_LOG_NONE); // UART0 has one normal runtime writer.
-    ESP_ERROR_CHECK(initialize_disabled_board());
+    ESP_ERROR_CHECK(board_permit.initialize());
     channels.stop = &emergency_stop;
     channels.transport = &uart;
     channels.requests = xQueueCreate(request_capacity, sizeof(QueuedRequest));

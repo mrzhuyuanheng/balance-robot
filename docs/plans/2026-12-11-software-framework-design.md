@@ -1,7 +1,7 @@
 # 二轮平衡车软件设计
 
 更新：2026-12-28。目标硬件仅 DengFOC V4、BMI160、双 AS5600、2208直驱电机。
-当前：硬件只读诊断、CPU1双速率单线程调度（1kHz快环/200Hz慢环）、IMU坐标/静止零偏预处理、编码器多圈展开与轮速追踪、互补姿态滤波、待机态Request在线调参、紧凑二进制遥测协议（COBS+CRC16-CCITT）、显式可中止校准与倾倒保护状态机；没有真实电机输出或实车平衡验证。
+当前：硬件只读诊断、CPU1双速率单线程调度（1kHz快环/200Hz慢环）、IMU坐标/静止零偏预处理、编码器多圈展开与轮速追踪、互补姿态滤波、待机态Request在线调参、紧凑二进制遥测协议（COBS+CRC16-CCITT）、板级单向锁存输出许可（V4OutputPermit）与非阻塞双轴FOC适配骨架（FocMotorAdapter＋V4SimpleFocStage）；生产应用默认仍挂载NullMotors禁用真实电机输出，尚无实车平衡验证。
 本文件维护当前设计；完成情况以 `docs/implementation-status.md` 为准。历史方案见Git与discussion。
 
 ## 1. 结构：四个组件
@@ -26,7 +26,9 @@ main只调用start_app。小职责以文件分开，不再各建只有一两个�
 | controller.hpp / Controller | ready、reset、step(RobotState, MotionReference, dt) | 独立pid_controller.cpp和lqr_controller.cpp |
 | transport.hpp / ByteTransport | 有界read；完整帧write（TX可等待） | UartTransport；主机测试用MemoryTransport |
 | line_protocol.hpp / LineProtocol | 按字节组行/解析，提交RequestSink | 与UART/RTOS无关；可由其他传输复用 |
-| motors.hpp / MotorIO | calibration_state、start_calibration、disable、ready、set_encoders、feedback、write、service | NullMotors无输出且Unavailable；真实FOC待接 |
+| motors.hpp / MotorIO | calibration_state、start_calibration、disable、ready、set_encoders、feedback、write、service | 生产默认NullMotors无输出；FocMotorAdapter已实现非阻塞逐轴校准与N·m→Iq协调 |
+| output_permit.hpp / OutputPermit | 板级供电门控代次、单向急停永久锁存与原子比较使能（acquire_enable） | robot_drivers/V4OutputPermit封装GPIO12与六路PWM，急停后重启前不可再使能 |
+| foc_motor_adapter.hpp / FocHardwareStage | 纯C++双轴3PWM/电流环硬件级接口与非阻塞1kHz校准/力矩协调 | robot_drivers/V4SimpleFocStage封装esp_simplefoc＋零I²C CachedEncoderSensor |
 | wheel_tracker.hpp / WheelTracker | 单圈[0,2pi)多圈展开、零速可归零轮速滤波、漏采/跳变拒绝、双轮年龄与时间差校验 | core纯C++实现，单次读取喂给诊断/控制/未来FOC |
 | imu_conditioner.hpp / ImuConditioner | 右手正交轴映射（det=+1）、静止陀螺零偏采集与晃动重采、机械平衡零点偏置 | core纯C++实现，固件ImuMountConfig待实车确认 |
 | loop_cadence.hpp / LoopCadence | 单所有者快/慢环分频节拍与真实dt核算 | 1kHz快环+200Hz慢环，跨回退时钟自动重置 |
@@ -75,8 +77,8 @@ LQR保留四状态`[position_m, speed_mps, pitch_rad, pitch_rate_radps]`零纵�
 启动默认两种配置均configured=false，不猜增益/限值；在Mode::Standby下可通过Request通道（`set <param> <val>`）由Runtime唯一校验并更新控制器增益、max_tilt_rad、wheel_torque_limit_nm和pitch_offset_rad，Balancing/Calibrating/Fault态一律拒绝在线改参以避免力矩阶跃冲击。
 
 分配为left=common-differential、right=common+differential，共同量优先，差动受余量限制。
-电机边界仍为N·m。真实FOC需Kt与Iq定义/符号/有效限幅一致，不能把N·m直接当作A或V。
-本轮保留NullMotors永不ready，无电机/PWM/电流对象，不执行校准或输出。
+电机边界仍为N·m。FocMotorAdapter在FocDriveConfig显式配置极对数、正反转符号、转矩常数Kt、母线与限幅电压/电流后，按`target_iq = clamp(sign * torque_nm / Kt, ±current_limit_a)`驱动FocHardwareStage，并在1ms快环将非阻塞逐轴开环扫角对齐得到的`sensor_direction`与`zero_electric_angle_rad`注入V4SimpleFocStage（彻底消除原生SimpleFOC `initFOC()` 数秒级阻塞延时，且通过`CachedEncoderSensor`复用单次AS5600读数、不二次创建`i2c_bus`）。校准完成回Standby时立即调用`OutputPermit::disable`拉低GPIO12，编码器读数超龄或急停锁存时1ms内切断输出。
+在实物电机Kt、轴符号及门控电气关断时序未实测前，生产应用`app.cpp`继续挂载`NullMotors`保持永不ready、不拉高GPIO12、不猜测任何实物电机参数。
 
 ## 6. 状态、安全与所有权
 
@@ -88,9 +90,9 @@ RuntimeConfig要求显式配置正值max_tilt_rad：倒地超倾角时禁止arm/
 真实电机前仍需电源/温度/过流策略与实测倾倒/门控阈值确定。
 
 应用任务独占驱动、滤波、控制和Runtime。通信只提交Request，或调用只撤销安全回调，不直接改Runtime/电机。
-EmergencyStop为原子只撤销锁存，无恢复/enable API；RX触发先撤销板级门控，再覆盖通知应用。
+EmergencyStop与V4OutputPermit共用单调递增门控代次与单向永久锁存：RX触发先通过`V4OutputPermit::revoke_emergency`在临界区内将`latched_`置真、拉低GPIO12并递增BSP代次，再覆盖通知应用。一旦锁存，直至MCU重启前即使传入最新代次调用`acquire_enable`也会在临界区内原子拒绝（消除先查代次再使能的TOCTOU竞态）。
 它绕过普通请求队列与回复额度，TX阻塞不阻塞RX。应用消费后锁存Fault，旧代次管理请求拒绝。
-本阶段reset不清软件禁用锁存，只能重启；重启仍默认禁止输出。真实enable必须在板级原子校验许可，不依赖先检查后执行。
+本阶段reset不清软件禁用锁存，只能重启；重启仍默认禁止输出。
 
 固件在任务启动前把GPIO12和六路PWM GPIO置低，不创建PWM外设。GPIO12是公共驱动电源控制，
 拉低不保证立即高阻/制动；启动绑带、电源衰减、硬件急停与CPU失效安全尚未验证。

@@ -1,4 +1,6 @@
 #include "robot/v4_board.hpp"
+#include "robot/v4_output_permit.hpp"
+#include "robot/emergency_stop.hpp"
 #include "bsp/esp-bsp.h"
 #include "driver/gpio.h"
 #include "test_support.hpp"
@@ -141,6 +143,64 @@ void initialization_failure()
     CHECK(levels[12] == 0);
 }
 
+void permit_atomic_gate()
+{
+    std::fill(std::begin(levels), std::end(levels), -1);
+    robot::V4OutputPermit permit;
+    // Uninitialized permit refuses enable and leaves GPIO12 untouched.
+    CHECK(!permit.acquire_enable(0));
+    CHECK(!permit.enabled());
+
+    CHECK(permit.initialize() == ESP_OK);
+    const int pins[] = {12, 32, 33, 25, 26, 27, 14};
+    for (int pin : pins)
+    {
+        CHECK(levels[pin] == 0);
+    }
+    CHECK(permit.generation() == 0);
+    CHECK(!permit.latched());
+    CHECK(!permit.enabled());
+
+    // Wrong generation is rejected atomically.
+    CHECK(!permit.acquire_enable(7));
+    CHECK(levels[12] == 0 && !permit.enabled());
+
+    // Matching generation enables shared GPIO12 power rail.
+    CHECK(permit.acquire_enable(0));
+    CHECK(levels[12] == 1 && permit.enabled());
+
+    // Normal Standby/Disarm disable turns off GPIO12 without advancing emergency generation.
+    permit.disable();
+    CHECK(levels[12] == 0 && !permit.enabled());
+    CHECK(permit.generation() == 0 && !permit.latched());
+    CHECK(permit.acquire_enable(0));
+    CHECK(levels[12] == 1 && permit.enabled());
+}
+
+void permit_permanent_latch()
+{
+    std::fill(std::begin(levels), std::end(levels), -1);
+    robot::V4OutputPermit permit;
+    CHECK(permit.initialize() == ESP_OK);
+    robot::EmergencyStop stop(robot::V4OutputPermit::revoke_callback, &permit);
+
+    CHECK(permit.generation() == stop.generation());
+    CHECK(permit.acquire_enable(permit.generation()));
+    CHECK(levels[12] == 1 && permit.enabled());
+
+    // EmergencyStop revokes GPIO12, advances unified generation, and permanently latches until
+    // reboot. Even passing the NEW generation to acquire_enable MUST fail (zero TOCTOU).
+    stop.trigger();
+    CHECK(levels[12] == 0);
+    CHECK(!permit.enabled());
+    CHECK(permit.latched());
+    CHECK(stop.latched());
+    CHECK(permit.generation() == 1 && stop.generation() == 1);
+    CHECK(!permit.acquire_enable(0));
+    CHECK(!permit.acquire_enable(permit.generation()));
+    CHECK(levels[12] == 0 && !permit.enabled());
+}
+
 int main(int argc, char **argv)
 {
     CHECK(argc == 2);
@@ -159,6 +219,14 @@ int main(int argc, char **argv)
     else if (std::strcmp(argv[1], "initialization_failure") == 0)
     {
         initialization_failure();
+    }
+    else if (std::strcmp(argv[1], "permit_atomic_gate") == 0)
+    {
+        permit_atomic_gate();
+    }
+    else if (std::strcmp(argv[1], "permit_permanent_latch") == 0)
+    {
+        permit_permanent_latch();
     }
     else
     {

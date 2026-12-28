@@ -6,8 +6,8 @@
 2. `robot_core/include/robot/types.hpp`：SI数据和状态；`imu.hpp`、`attitude_filter.hpp`、`controller.hpp`、`transport.hpp`是替换边界。
 3. `robot_drivers/bmi160.cpp`、`as5600.cpp`：分别采集单设备；`i2c_register_io.cpp`做有界硬件传输。
 4. `robot_core/loop_cadence.cpp`、`imu_conditioner.cpp`、`wheel_tracker.cpp`、`complementary_filter.cpp`与`state_estimator.cpp`：单所有者1kHz/200Hz分频节拍、右手正交IMU映射与静止零偏校准、单次读取编码器多圈展开/零速可归零轮速追踪与姿态/状态组合，与寄存器分离。
-5. `robot_core/pid_controller.cpp`、`lqr_controller.cpp`、`control_math.cpp`：策略和转矩分配。
-6. `robot_core/runtime.cpp`、`command_arbiter.cpp`：状态和驾驶权；应用任务是唯一所有者。
+5. `robot_core/pid_controller.cpp`、`lqr_controller.cpp`、`control_math.cpp`、`foc_motor_adapter.cpp`：策略、转矩分配与非阻塞1kHz双轴FOC校准/力矩协调。
+6. `robot_core/runtime.cpp`、`command_arbiter.cpp`、`output_permit.hpp`：状态、驾驶权与板级输出许可边界；`robot_drivers/v4_output_permit.cpp`与`v4_foc_stage.cpp`封装V4 GPIO12临界区锁存门控及零二次I²C的`esp_simplefoc`硬件级。
 7. `robot_core/line_protocol.cpp`、`protocol.cpp`、`diagnostic_protocol.cpp`、`telemetry_protocol.cpp`：ASCII组行/解析/文本格式化与小端COBS+CRC16紧凑二进制遥测编解码/链路跟踪。
 8. `robot_app/uart_console.cpp`负责RX/TX任务；`robot_drivers/uart_transport.cpp`只负责字节IO。
 9. `pc/telemetry_codec.py`、`recorder.py`、`workbench.py`：PC侧零外部依赖COBS+CRC16解码、`.cobs`录制/CSV导出、串口实时SSE桥接与三维/多曲线调试台（回放模式强制只读，禁止命令出口）。
