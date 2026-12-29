@@ -148,7 +148,12 @@ void transmit_task(void *argument)
     std::uint16_t reply_seq = 0;
     std::uint16_t notice_seq = 0;
 
+#if CONFIG_ROBOT_V4_BENCH_FOC
+    send_text(transport,
+              "\nevent board=dengfoc_v4 physical_outputs=bench_calibration_only uart=115200\n");
+#else
     send_text(transport, "\nevent board=dengfoc_v4 physical_outputs=disabled uart=115200\n");
+#endif
 #if CONFIG_ROBOT_V4_READONLY_DIAGNOSTICS
     send_text(
         transport,

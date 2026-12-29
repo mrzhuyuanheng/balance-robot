@@ -14,6 +14,10 @@
 #include "robot/i2c_register_io.hpp"
 #include "robot/uart_transport.hpp"
 #include "robot/v4_output_permit.hpp"
+#if CONFIG_ROBOT_V4_BENCH_FOC
+#include "robot/foc_motor_adapter.hpp"
+#include "robot/v4_foc_stage.hpp"
+#endif
 #include "sdkconfig.h"
 #include "esp_random.h"
 #include "esp_timer.h"
@@ -21,6 +25,7 @@
 #include "esp_log.h"
 #include "freertos/task.h"
 #include <cstdarg>
+#include <cstdio>
 #include <cstdlib>
 #include <type_traits>
 
@@ -44,8 +49,63 @@ constexpr TelemetryMode default_telemetry_mode = TelemetryMode::Text;
 #else
 constexpr TelemetryMode default_telemetry_mode = TelemetryMode::Off;
 #endif
+#if CONFIG_ROBOT_V4_BENCH_FOC
+// max_tick_dt_s allows Mode::Calibrating to run, while max_tilt_rad=0,
+// wheel_torque_limit_nm=0 and unconfigured controller keep arm locked out (not_ready).
+constexpr RuntimeConfig bench_foc_runtime_config{{5000000, 0, 0},       25000, 0.05f, 0, 0,
+                                                 default_telemetry_mode};
+
+FocDriveConfig bench_foc_drive_config()
+{
+    FocDriveConfig c;
+    c.configured = true;
+    c.pole_pairs[0] = 7;
+    c.pole_pairs[1] = 7;
+    // Verified physical wheel forward signs with logo facing rear (-X).
+    c.motor_sign[0] = -1;
+    c.motor_sign[1] = 1;
+    // Calibration-only placeholder; unused because arm remains rejected (not_ready).
+    c.torque_constant_nm_per_a = 0.05f;
+    c.supply_voltage_v = 12.0f;
+    c.voltage_limit_v = 3.0f;
+    c.align_voltage_v = 3.0f;
+    c.current_limit_a = 0.3f;
+    c.current_pi_p_v_per_a = 0.5f;
+    c.current_pi_i_v_per_as = 10.0f;
+    c.current_lpf_tf_s = 0.002f;
+    c.gate_settle_us = 20000;
+    c.sweep_duration_us = 500000;
+    c.settle_duration_us = 150000;
+    c.zero_hold_us = 500000;
+    c.max_calibration_us = 15000000;
+    c.max_encoder_age_us = 10000;
+    c.min_calibration_move_rad = 0.08f;
+    c.max_pole_pair_error_rad = 0.75f;
+    return c;
+}
+
+const char *calibration_state_name(CalibrationState state)
+{
+    switch (state)
+    {
+    case CalibrationState::Unavailable:
+        return "unavailable";
+    case CalibrationState::Idle:
+        return "idle";
+    case CalibrationState::Running:
+        return "running";
+    case CalibrationState::Ready:
+        return "ready";
+    case CalibrationState::Failed:
+        return "failed";
+    }
+    return "unknown";
+}
+
+#else
 constexpr RuntimeConfig diagnostic_runtime_config{{5000000, 0, 0},       0, 0, 0, 0,
                                                   default_telemetry_mode};
+#endif
 constexpr ComplementaryConfig diagnostic_filter_config{0.5f, 0.1f};
 // Stationary bias collection criteria (200 samples @ 200Hz = 1s).
 constexpr ImuBiasConfig default_imu_bias_config{200, 0.15f, 8.5f, 11.0f, 0.08f};
@@ -62,6 +122,15 @@ ConsoleChannels channels;
 V4OutputPermit board_permit;
 EmergencyStop emergency_stop(V4OutputPermit::revoke_callback, &board_permit);
 UartTransport uart;
+
+#if CONFIG_ROBOT_V4_BENCH_FOC
+void post_app_notice(const char *text)
+{
+    TextFrame frame;
+    std::snprintf(frame.text, sizeof(frame.text), "%s", text);
+    xQueueSend(channels.text, &frame, 0);
+}
+#endif
 
 std::uint16_t age_u16(TimeUs now, TimeUs sample_us)
 {
@@ -94,8 +163,13 @@ class Application
 {
 public:
     Application()
-        : runtime_(controller_, diagnostic_runtime_config), bmi160_(imu_io_),
-          m0_(m0_io_, encoder_status_interval, m0_status_phase),
+#if CONFIG_ROBOT_V4_BENCH_FOC
+        : runtime_(controller_, bench_foc_runtime_config),
+          motors_(board_permit, foc_stage_, bench_foc_drive_config()),
+#else
+        : runtime_(controller_, diagnostic_runtime_config),
+#endif
+          bmi160_(imu_io_), m0_(m0_io_, encoder_status_interval, m0_status_phase),
           m1_(m1_io_, encoder_status_interval, m1_status_phase),
           imu_conditioner_(v4_imu_mount, default_imu_bias_config),
           diagnostic_filter_(diagnostic_filter_config), vehicle_filter_(diagnostic_filter_config),
@@ -105,7 +179,6 @@ public:
 
     void initialize()
     {
-        runtime_.start();
         const bool buses = board_.initialize_buses() == ESP_OK;
         // Attempt each endpoint independently so one broken device cannot hide others.
         const bool imu_endpoint = imu_io_.initialize(board_, 0, 0x69);
@@ -127,6 +200,20 @@ public:
         diagnostics_.imu_endpoint_initialized = imu_ready;
         diagnostics_.m0_endpoint_initialized = m0_endpoint;
         diagnostics_.m1_endpoint_initialized = m1_endpoint;
+#if CONFIG_ROBOT_V4_BENCH_FOC
+        // Initialize PWM/ADC offsets while GPIO12 stays LOW.
+        const bool foc_ok = motors_.initialize();
+        last_cal_state_ = motors_.calibration_state();
+        const auto d0 = foc_stage_.axis_diagnostics(0);
+        const auto d1 = foc_stage_.axis_diagnostics(1);
+        char msg[128];
+        std::snprintf(msg, sizeof(msg), "foc_init ok=%d cal=%s m0_off=%.3f,%.3f m1_off=%.3f,%.3f\n",
+                      foc_ok ? 1 : 0, calibration_state_name(last_cal_state_), d0.offset_ia_v,
+                      d0.offset_ib_v, d1.offset_ia_v, d1.offset_ib_v);
+        post_app_notice(msg);
+#endif
+        // Enter Standby only after sensors (and optional bench FOC init) complete.
+        runtime_.start();
     }
 
     void service_fast(TimeUs now, bool emergency_latched)
@@ -177,8 +264,75 @@ public:
         latest_vehicle_state_ = vehicle_state;
         const float dt_us = dt_s > 0 ? (dt_s * 1000000.0f) : 0.0f;
         latest_slow_dt_us_ = dt_us >= 65535.0f ? 65535u : static_cast<std::uint16_t>(dt_us);
+#if CONFIG_ROBOT_V4_BENCH_FOC
+        report_foc_transitions();
+#endif
         diagnostics_.published_us = now_us();
     }
+
+    bool is_calibrating() const
+    {
+        return motors_.calibration_state() == CalibrationState::Running;
+    }
+
+#if CONFIG_ROBOT_V4_BENCH_FOC
+    void post_foc_axis_notices() const
+    {
+        for (unsigned axis = 0; axis < 2; ++axis)
+        {
+            const auto cal = motors_.axis_calibration(axis);
+            const auto diag = foc_stage_.axis_diagnostics(axis);
+            char msg[128];
+            std::snprintf(msg, sizeof(msg),
+                          "foc_m%u dir=%d zero=%.4f align=%d pin=%d,%d g=%.1f,%.1f off=%.3f,%.3f\n",
+                          axis, cal.sensor_direction, cal.zero_electric_angle_rad,
+                          diag.align_result, diag.pin_a, diag.pin_b, diag.gain_a, diag.gain_b,
+                          diag.offset_ia_v, diag.offset_ib_v);
+            post_app_notice(msg);
+        }
+    }
+
+    void report_foc_transitions()
+    {
+        const CalibrationState cur = motors_.calibration_state();
+        if (last_cal_state_ == CalibrationState::Running && cur == CalibrationState::Ready)
+        {
+            post_foc_axis_notices();
+        }
+        else if (last_cal_state_ == CalibrationState::Running && cur == CalibrationState::Failed)
+        {
+            const auto d0 = foc_stage_.axis_diagnostics(0);
+            const auto d1 = foc_stage_.axis_diagnostics(1);
+            char msg[128];
+            std::snprintf(msg, sizeof(msg),
+                          "foc_fail axis=%u code=%u moved=%.3f align=%d,%d off0=%.2f,%.2f "
+                          "off1=%.2f,%.2f\n",
+                          motors_.last_failure_axis(),
+                          static_cast<unsigned>(motors_.last_failure()), motors_.last_moved_rad(),
+                          d0.align_result, d1.align_result, d0.offset_ia_v, d0.offset_ib_v,
+                          d1.offset_ia_v, d1.offset_ib_v);
+            post_app_notice(msg);
+        }
+        last_cal_state_ = cur;
+    }
+
+    void post_foc_status() const
+    {
+        if (motors_.calibration_state() == CalibrationState::Ready)
+        {
+            post_foc_axis_notices();
+            return;
+        }
+        const auto d0 = foc_stage_.axis_diagnostics(0);
+        const auto d1 = foc_stage_.axis_diagnostics(1);
+        char msg[128];
+        std::snprintf(
+            msg, sizeof(msg), "foc_stat cal=%s m0_off=%.3f,%.3f m1_off=%.3f,%.3f fail=%u\n",
+            calibration_state_name(motors_.calibration_state()), d0.offset_ia_v, d0.offset_ib_v,
+            d1.offset_ia_v, d1.offset_ib_v, static_cast<unsigned>(motors_.last_failure()));
+        post_app_notice(msg);
+    }
+#endif
 
     FastTelemetryFrame make_fast_telemetry(std::uint16_t boot_session, std::uint16_t sequence,
                                            TimeUs now) const
@@ -324,10 +478,15 @@ private:
 #else
     PidController controller_{PidConfig{}};
 #endif
-    // Zero motion limits, zero state/timing validity limits, zero torque and an
-    // unconfigured strategy make this diagnostic runtime unable to arm.
+    // Zero motion limits, zero torque and an unconfigured strategy keep arm disabled.
     Runtime runtime_;
+#if CONFIG_ROBOT_V4_BENCH_FOC
+    V4SimpleFocStage foc_stage_;
+    FocMotorAdapter motors_;
+    CalibrationState last_cal_state_ = CalibrationState::Unavailable;
+#else
     NullMotors motors_;
+#endif
     V4Board board_;
     I2cRegisterIO imu_io_, m0_io_, m1_io_;
     Bmi160 bmi160_;
@@ -373,7 +532,10 @@ void application_task(void *)
         const auto now = now_us();
         const auto slice = cadence.step(now);
         auto &runtime = app.runtime();
+        const bool was_calibrating = app.is_calibrating();
         app.service_fast(now, emergency_stop.latched());
+        const TimeUs after_fast = now_us();
+        const bool cal_blocked = was_calibrating && after_fast > now && (after_fast - now) > 20000;
         if (slice.run_slow)
         {
             Request emergency;
@@ -397,6 +559,12 @@ void application_task(void *)
                 {
                     std::abort();
                 }
+#if CONFIG_ROBOT_V4_BENCH_FOC
+                if (queued.request.action == Action::Status)
+                {
+                    app.post_foc_status();
+                }
+#endif
             }
             app.tick_slow(slice.slow_dt_s, emergency_stop.generation(), emergency_stop.latched());
             const auto tel_mode = runtime.telemetry_mode();
@@ -429,6 +597,14 @@ void application_task(void *)
                 }
                 ++binary_tick;
             }
+        }
+        // Re-anchor cadence after a blocking driverAlign() call (~2.2s) so the next slow tick
+        // does not spuriously trip Fault::Timing.
+        if (cal_blocked)
+        {
+            cadence.seed(now_us());
+            wake = xTaskGetTickCount();
+            overrun_streak = 0;
         }
         // Allow a single isolated 1ms slip so the next slice absorbs a sub-ms tail
         // while keeping the 3*1ms + 1*2ms outer period locked to 5000us (200Hz); still
@@ -479,7 +655,7 @@ void start_app()
     ESP_ERROR_CHECK(uart.initialize() ? ESP_OK : ESP_FAIL);
     start_console(channels);
     const auto created =
-        xTaskCreatePinnedToCore(application_task, "robot_app", 6144, nullptr, 8, nullptr, 1);
+        xTaskCreatePinnedToCore(application_task, "robot_app", 8192, nullptr, 8, nullptr, 1);
     ESP_ERROR_CHECK(created == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
 }
 } // namespace robot

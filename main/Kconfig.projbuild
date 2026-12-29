@@ -6,6 +6,14 @@ config ROBOT_V4_READONLY_DIAGNOSTICS
         Stream raw BMI160/AS5600 and native-axis complementary attitude at 1Hz.
         Sensors always initialize in the V4 hardware application; this option
         only controls diagnostic streaming. No FOC/PWM/calibration is created.
+config ROBOT_V4_BENCH_FOC
+    bool "Enable elevated-bench dual-axis FOC calibration (12V wheels-off-ground ONLY)"
+    default n
+    help
+        Replaces NullMotors with V4SimpleFocStage + FocMotorAdapter for explicit
+        elevated-bench dual-axis FOC calibration only. PID/LQR and arm safety
+        limits remain unconfigured so arm is still rejected with not_ready.
+        Keep default n for default and read-only diagnostic builds.
 choice ROBOT_CONTROLLER
     prompt "Controller implementation (unconfigured, outputs disabled)"
     default ROBOT_CONTROLLER_PID

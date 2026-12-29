@@ -223,3 +223,24 @@ idf.py -B build-esp32 build
 - 修复后实板验证（`build-v4-pid` `--app-only`，抓包 `30,114 B` / `324` 包，零 CRC/零丢包/零 I²C 错）：`first_vehicle_state_valid=false` → **`last_vehicle_state_valid=true`**，`imu_bias_calibrated=true`，`body_calibrated=true`，`position_m=0.0`，`speed_mps=0.0`，`roll=-0.00952 rad`，`pitch=-0.00992 rad`，`gyro=(+0.00125, +0.00051, +0.00099) rad/s`；`slow_dt_us=5000`（29/30，1×`5003`），`FastState=20000 us` / **`50.00 Hz`**，`m0/m1_magnet_status=0x27`，`telemetry_dropped=0`；`control_enabled=false`、`motor_current_valid=false`、`bus_voltage_valid=false` 保持诚实禁用。
 - 三套 240 MHz `-O2` 固件构建大小：`build-esp32` / `build-v4-pid`: `0x3b5c0`（243,136 B），`build-v4-lqr`: `0x3b560`（243,040 B）；主机 CTest **71/71**、`tools/format.py --check`、`git diff --check` 通过。
 - 仍未验证范围：桌面实推复核滚动半径精度、12V 供电与电机极对数/Kt/电零点标定、真实 FOC 电流环耗时与门控掉电波形、PID/LQR 实车自平衡。
+
+
+## 可选架空台架 FOC 校准构建与 USB 供电待机实测（2026-12-29；当前验证）
+
+- 关键修复与隔离开关：
+  - `FocMotorAdapter` 新增 `FocCalibrationFailure` 枚举与故障轴/位移诊断、`complete_axis_calibration()` 阻塞对齐后的急停/门控复查以及 `CalStep::AxisStart`（将轴 1 启动推迟至下一拍以取得新鲜时间戳与编码器样本）。
+  - `V4SimpleFocStage` 补充 `V4FocAxisDiagnostics`（偏置检查前保存实测 ADC 零点电压）、在 `GPIO12=LOW` 期间执行 `motor.init(); motor.disable();`，并在 `complete_axis_calibration()` 中执行真实 `InlineCurrentSense::driverAlign()`（避免跳过相序/极性校验，同时跳过 `initFOC()` 内重复对齐）。
+  - `main/Kconfig.projbuild` 新增默认关闭的 `CONFIG_ROBOT_V4_BENCH_FOC`（`default n`）；开启时仅替换 `NullMotors` 为 `V4SimpleFocStage + FocMotorAdapter`（`3.0 V` 电压/对齐限幅、`0.3 A` 电流限幅、`P=0.5 / I=10.0`、`pole_pairs={7,7}`、`motor_sign={-1,1}`、占位 `Kt=0.05`），PID/LQR 增益与 `max_tilt_rad`/`wheel_torque_limit_nm` 仍保持未配置/`0`，确保 `arm` 持续拒绝 `not_ready`。阻塞对齐后自动重锚定 `LoopCadence`，`robot_app` 任务栈升至 `8192`。
+- 主机构建与四套 ESP32 隔离构建：
+  - `tools/format.py --check` 与 `git diff --check` 通过；主机 CTest **72/72** 全部通过（1.68 s，含新增 `foc.blocking_stage_complete_fresh_axis1_timing_and_emergency`）。
+  - ESP-IDF `v5.5.4-1037-g1576525dac` 四套 240 MHz `-O2` 构建全部通过：
+    - `build-esp32`（`# CONFIG_ROBOT_V4_BENCH_FOC is not set`）：`0x3b5c0`（243,136 B，23.2% of 1 MiB）
+    - `build-v4-pid`（`# CONFIG_ROBOT_V4_BENCH_FOC is not set`）：`0x3b5c0`（243,136 B，23.2% of 1 MiB）
+    - `build-v4-lqr`（`# CONFIG_ROBOT_V4_BENCH_FOC is not set`）：`0x3b570`（243,056 B，23.2% of 1 MiB）
+    - `build-v4-bench-foc`（`CONFIG_ROBOT_V4_BENCH_FOC=y`、`CONFIG_ROBOT_V4_READONLY_DIAGNOSTICS=y`、`CONFIG_ROBOT_CONTROLLER_PID=y`）：`0x7b1b0`（504,240 B，48.1% of 1 MiB，剩余 52%）
+- 实板 USB 供电待机验证（**12V 电池开关保持关闭，未下发 `calibrate`**）：
+  - 经 `tools/flash_rfc2217.py`（`--app-only --network-timeout 25`）烧录 `build-v4-bench-foc`：写入 `504,240 B`（压缩 `280,016 B`），耗时 `83.3 s`，哈希校验通过并复位。
+  - 启动输出：`event board=dengfoc_v4 physical_outputs=bench_calibration_only uart=115200`、`Current Driver uses Mcpwm GroupId:0/1`、**`foc_init ok=1 cal=idle m0_off=1.658,1.658 m1_off=1.665,1.665`**。
+  - 二进制遥测与安全检查（`3095` 包，`crc_errors=0`，`framing_errors=1` 仅启动切换，`dropped_packets=0`，`out_of_order_packets=0`，`session_resets=0`，`telemetry_dropped=0`）：`buses_init=true`、`imu_endpoint_init=true`、`m0/m1_endpoint_init=true`、`imu_chip_init=true`、`imu_bias_calibrated=true`、`body_calibrated=true`、`vehicle_state_valid=true`、`m0/m1_magnet_status=0x27`、`imu/m0/m1_failures=0`；`mode=standby`、`fault=none`、`calibration=idle`、`motors_ready=false`、`control_enabled=false`、`motor_current_valid=false`、`bus_voltage_valid=false`；`slow_dt_us`（127 帧）：`{4789:1, 4998:1, 4999:31, 5000:68, 5001:26}`；`FastState`（1264 帧）：中位周期 `20000 us`（`50.00 Hz`，1133 次精确 `20000 us`，范围 `20000..21009 us`），`imu_age_us=290..1350`、`encoder_age_us=1291..2613`。
+  - 命令检查：`status` → `applied`（上报 `EventNotice`：`foc_stat cal=idle m0_off=1.658,1.658 m1_off=1.665,1.665 fail=0`）；`arm` → `rejected reason=not_ready`（`output_enabled=false`，`mode=standby`）。
+- 尚未验证：尚未接入 12V 电池电源，尚未执行 `calibrate` 逐轴对齐，未实测 `driverAlign()` 返回码、电零点、极对数、门控掉电波形、实际 `Kt` 与平衡控制。

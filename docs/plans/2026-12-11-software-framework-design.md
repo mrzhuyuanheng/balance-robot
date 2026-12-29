@@ -77,8 +77,8 @@ LQR保留四状态`[position_m, speed_mps, pitch_rad, pitch_rate_radps]`零纵�
 启动默认两种配置均configured=false，不猜增益/限值；在Mode::Standby下可通过Request通道（`set <param> <val>`）由Runtime唯一校验并更新控制器增益、max_tilt_rad、wheel_torque_limit_nm和pitch_offset_rad，Balancing/Calibrating/Fault态一律拒绝在线改参以避免力矩阶跃冲击。
 
 分配为left=common-differential、right=common+differential，共同量优先，差动受余量限制。
-电机边界仍为N·m。FocMotorAdapter在FocDriveConfig显式配置极对数、正反转符号、转矩常数Kt、母线与限幅电压/电流后，按`target_iq = clamp(sign * torque_nm / Kt, ±current_limit_a)`驱动FocHardwareStage，并在1ms快环将非阻塞逐轴开环扫角对齐得到的`sensor_direction`与`zero_electric_angle_rad`注入V4SimpleFocStage（彻底消除原生SimpleFOC `initFOC()` 数秒级阻塞延时，且通过`CachedEncoderSensor`复用单次AS5600读数、不二次创建`i2c_bus`）。校准完成回Standby时立即调用`OutputPermit::disable`拉低GPIO12，编码器读数超龄或急停锁存时1ms内切断输出。
-在实物电机Kt、轴符号及门控电气关断时序未实测前，生产应用`app.cpp`继续挂载`NullMotors`保持永不ready、不拉高GPIO12、不猜测任何实物电机参数。
+电机边界仍为N·m。FocMotorAdapter在FocDriveConfig显式配置极对数、正反转符号、转矩常数Kt、母线与限幅电压/电流后，按`target_iq = clamp(sign * torque_nm / Kt, ±current_limit_a)`驱动FocHardwareStage，并在1ms快环执行非阻塞逐轴开环扫角测向与电零点对齐，在轴对齐结束时调用`V4SimpleFocStage::complete_axis_calibration`执行真实`InlineCurrentSense::driverAlign()`校验/修正INA240相序与极性（完成后立即复查急停锁存并将轴1启动推迟到下一拍以获取新鲜时间戳和编码器读数，彻底避开陈旧状态与重复对齐；通过`CachedEncoderSensor`复用单次AS5600读数、不二次创建`i2c_bus`）。`V4SimpleFocStage::initialize_stage`在`GPIO12=LOW`期间执行`current->init()`与`motor.init(); motor.disable();`并保留偏置与对齐诊断字段。校准完成回Standby时立即调用`OutputPermit::disable`拉低GPIO12，编码器读数超龄或急停锁存时切电；校准失败时保存`FocCalibrationFailure`枚举与故障轴/位移以便上报。
+默认生产装配（`CONFIG_ROBOT_V4_BENCH_FOC=n`）继续挂载`NullMotors`保持永不ready、不拉高GPIO12、不猜测任何实物电机参数。仅在显式开启`CONFIG_ROBOT_V4_BENCH_FOC=y`的架空台架校准构建中切换至`V4SimpleFocStage + FocMotorAdapter`（采用已核实V4/2208保守参数：`3.0 V`限压与对齐、`0.3 A`电流限幅、占位`Kt`），且PID/LQR增益、`max_tilt_rad`与`wheel_torque_limit_nm`仍保持未配置/`0`，确保`arm`持续拒绝`not_ready`，仅允许显式`calibrate`逐轴低电压对齐并在`EventNotice`上报校准参数。
 
 ## 6. 状态、安全与所有权
 

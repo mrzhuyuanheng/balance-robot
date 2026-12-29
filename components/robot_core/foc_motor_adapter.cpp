@@ -87,6 +87,9 @@ bool FocMotorAdapter::initialize()
     calibrated_[1] = {};
     latest_current_[0] = {};
     latest_current_[1] = {};
+    last_failure_ = FocCalibrationFailure::None;
+    last_failure_axis_ = 0;
+    last_moved_rad_ = 0.0f;
     permit_.disable();
 
     if (!valid_foc_config(config_) || !stage_.initialize_stage(config_))
@@ -170,6 +173,9 @@ bool FocMotorAdapter::start_calibration(std::uint32_t permit_generation)
     if (permit_.latched() || !encoders_[0].valid || !encoders_[1].valid ||
         !std::isfinite(encoders_[0].angle_rad) || !std::isfinite(encoders_[1].angle_rad))
     {
+        last_failure_ = FocCalibrationFailure::InvalidStart;
+        last_failure_axis_ = 0;
+        last_moved_rad_ = 0.0f;
         abort_to(CalibrationState::Failed);
         return false;
     }
@@ -178,6 +184,9 @@ bool FocMotorAdapter::start_calibration(std::uint32_t permit_generation)
     stage_.disable_axis(1);
     if (!permit_.acquire_enable(permit_generation))
     {
+        last_failure_ = FocCalibrationFailure::InvalidStart;
+        last_failure_axis_ = 0;
+        last_moved_rad_ = 0.0f;
         abort_to(CalibrationState::Failed);
         return false;
     }
@@ -189,6 +198,9 @@ bool FocMotorAdapter::start_calibration(std::uint32_t permit_generation)
     calibrated_[1] = {};
     latest_current_[0] = {};
     latest_current_[1] = {};
+    last_failure_ = FocCalibrationFailure::None;
+    last_failure_axis_ = 0;
+    last_moved_rad_ = 0.0f;
     cal_axis_ = 0;
     cal_step_ = CalStep::GateSettle;
     cal_time_seeded_ = false;
@@ -292,6 +304,8 @@ void FocMotorAdapter::service(TimeUs now)
     {
         if (permit_.latched() || !permit_.enabled() || !encoders_fresh(now))
         {
+            last_failure_ = FocCalibrationFailure::PermitOrEncoder;
+            last_failure_axis_ = cal_axis_;
             abort_to(CalibrationState::Failed);
             return;
         }
@@ -305,6 +319,8 @@ void FocMotorAdapter::service(TimeUs now)
         if (now < cal_started_us_ || (now - cal_started_us_) > config_.max_calibration_us ||
             now < step_started_us_)
         {
+            last_failure_ = FocCalibrationFailure::Timeout;
+            last_failure_axis_ = cal_axis_;
             abort_to(CalibrationState::Failed);
             return;
         }
@@ -324,6 +340,20 @@ void FocMotorAdapter::service(TimeUs now)
                 step_started_us_ = now;
                 cal_step_ = CalStep::SweepForward;
             }
+            return;
+        }
+
+        if (cal_step_ == CalStep::AxisStart)
+        {
+            // Deferred to a fresh tick so axis 1 starts with post-driverAlign timestamp & encoder.
+            stage_.disable_axis(1u - cal_axis_);
+            stage_.enable_axis(cal_axis_);
+            unwrap_seeded_ = false;
+            update_unwrapped_calibration_angle(cal_axis_, encoders_[cal_axis_].angle_rad);
+            stage_.set_open_loop_electrical(cal_axis_, config_.align_voltage_v, 0.0f,
+                                            kThreePiOverTwo);
+            step_started_us_ = now;
+            cal_step_ = CalStep::SweepForward;
             return;
         }
 
@@ -369,6 +399,11 @@ void FocMotorAdapter::service(TimeUs now)
                 if (moved < config_.min_calibration_move_rad ||
                     std::fabs(elec_span - kTwoPi) > config_.max_pole_pair_error_rad)
                 {
+                    last_failure_ = (moved < config_.min_calibration_move_rad)
+                                        ? FocCalibrationFailure::RotorNoMove
+                                        : FocCalibrationFailure::PolePairMismatch;
+                    last_failure_axis_ = cal_axis_;
+                    last_moved_rad_ = moved;
                     abort_to(CalibrationState::Failed);
                     return;
                 }
@@ -393,6 +428,16 @@ void FocMotorAdapter::service(TimeUs now)
                 const FocAxisCalibration cal{detected_direction_, zero_el, true};
                 if (!stage_.complete_axis_calibration(cal_axis_, cal))
                 {
+                    last_failure_ = FocCalibrationFailure::StageAlignFailed;
+                    last_failure_axis_ = cal_axis_;
+                    abort_to(CalibrationState::Failed);
+                    return;
+                }
+                // Re-check emergency/permit immediately after blocking driverAlign().
+                if (permit_.latched() || !permit_.enabled())
+                {
+                    last_failure_ = FocCalibrationFailure::PermitOrEncoder;
+                    last_failure_axis_ = cal_axis_;
                     abort_to(CalibrationState::Failed);
                     return;
                 }
@@ -402,13 +447,7 @@ void FocMotorAdapter::service(TimeUs now)
                 if (cal_axis_ == 0)
                 {
                     cal_axis_ = 1;
-                    stage_.enable_axis(1);
-                    unwrap_seeded_ = false;
-                    update_unwrapped_calibration_angle(1, encoders_[1].angle_rad);
-                    stage_.set_open_loop_electrical(1, config_.align_voltage_v, 0.0f,
-                                                    kThreePiOverTwo);
-                    step_started_us_ = now;
-                    cal_step_ = CalStep::SweepForward;
+                    cal_step_ = CalStep::AxisStart;
                 }
                 else
                 {

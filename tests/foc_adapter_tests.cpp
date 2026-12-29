@@ -46,6 +46,13 @@ public:
     robot::FocAxisCalibration committed[2]{};
     bool ever_both_enabled_in_cal = false;
     bool in_calibration_phase = false;
+    robot::TimeUs *sim_now = nullptr;
+    robot::TimeUs complete_delay_us = 0;
+    robot::MemoryOutputPermit *emergency_on_complete_axis0 = nullptr;
+    bool axis1_enabled_ever = false;
+    unsigned axis1_sweep_calls = 0;
+    robot::TimeUs axis1_first_sweep_us = 0;
+    robot::TimeUs axis1_last_sweep_us = 0;
 
     bool initialize_stage(const robot::FocDriveConfig &) override
     {
@@ -63,6 +70,10 @@ public:
         if (axis < 2)
         {
             enabled[axis] = true;
+            if (axis == 1)
+            {
+                axis1_enabled_ever = true;
+            }
             if (in_calibration_phase && enabled[0] && enabled[1])
             {
                 ever_both_enabled_in_cal = true;
@@ -89,6 +100,15 @@ public:
         }
         last_uq_v[axis] = uq_v;
         last_elec_rad[axis] = electrical_angle_rad;
+        if (axis == 1 && std::fabs(uq_v) > 0.05f && sim_now != nullptr)
+        {
+            if (axis1_sweep_calls == 0)
+            {
+                axis1_first_sweep_us = *sim_now;
+            }
+            axis1_last_sweep_us = *sim_now;
+            ++axis1_sweep_calls;
+        }
         if (std::fabs(uq_v) > 0.05f && !locked_rotor[axis])
         {
             // When Uq > 0 at angle_el, equilibrium rotor electrical angle aligns to
@@ -122,6 +142,14 @@ public:
         if (axis >= 2 || !complete_ok)
         {
             return false;
+        }
+        if (sim_now != nullptr)
+        {
+            *sim_now += complete_delay_us;
+        }
+        if (axis == 0 && emergency_on_complete_axis0 != nullptr)
+        {
+            emergency_on_complete_axis0->revoke_emergency();
         }
         committed[axis] = calibration;
         return true;
@@ -497,6 +525,123 @@ void test_torque_to_iq_and_stale_encoder_cutoff()
     CHECK(!motors.feedback(now).valid);
 }
 
+void test_blocking_stage_complete_fresh_axis1_timing_and_emergency()
+{
+    // A. Simulate 2.2s blocking driverAlign() inside complete_axis_calibration() for each axis.
+    // Axis 1 must defer to the next tick (fresh timestamp/encoder) and execute a full sweep.
+    {
+        robot::MemoryOutputPermit permit;
+        FakeFocStage stage;
+        auto cfg = valid_cfg();
+        cfg.max_calibration_us = 15000000;
+        robot::FocMotorAdapter motors(permit, stage, cfg);
+        CHECK(motors.initialize());
+
+        robot::TimeUs now = 10000;
+        stage.sim_now = &now;
+        stage.complete_delay_us = 2200000;
+        stage.in_calibration_phase = true;
+
+        motors.set_encoders(stage.sample_encoder(0, now), stage.sample_encoder(1, now));
+        CHECK(motors.start_calibration(permit.generation()));
+
+        for (unsigned ms = 0; ms < 1200 && !motors.ready(); ++ms)
+        {
+            now += 1000;
+            motors.set_encoders(stage.sample_encoder(0, now), stage.sample_encoder(1, now));
+            motors.service(now);
+            CHECK(motors.calibration_state() != robot::CalibrationState::Failed);
+        }
+        CHECK(motors.calibration_state() == robot::CalibrationState::Ready);
+        CHECK(motors.ready());
+        CHECK(!permit.enabled());
+        CHECK(!stage.ever_both_enabled_in_cal);
+        CHECK(stage.axis1_enabled_ever);
+        // Must have swept across full forward+backward+settle+hold duration (285 ms in valid_cfg).
+        CHECK(stage.axis1_last_sweep_us >= stage.axis1_first_sweep_us + 280000);
+        CHECK(motors.last_failure() == robot::FocCalibrationFailure::None);
+    }
+
+    // B. Emergency stop latched inside complete_axis_calibration(0) must abort immediately without
+    // ever enabling axis 1.
+    {
+        robot::MemoryOutputPermit permit;
+        FakeFocStage stage;
+        auto cfg = valid_cfg();
+        cfg.max_calibration_us = 15000000;
+        robot::FocMotorAdapter motors(permit, stage, cfg);
+        CHECK(motors.initialize());
+
+        robot::TimeUs now = 10000;
+        stage.sim_now = &now;
+        stage.complete_delay_us = 2200000;
+        stage.emergency_on_complete_axis0 = &permit;
+
+        motors.set_encoders(stage.sample_encoder(0, now), stage.sample_encoder(1, now));
+        CHECK(motors.start_calibration(permit.generation()));
+
+        for (unsigned ms = 0; ms < 600; ++ms)
+        {
+            now += 1000;
+            motors.set_encoders(stage.sample_encoder(0, now), stage.sample_encoder(1, now));
+            motors.service(now);
+            if (motors.calibration_state() == robot::CalibrationState::Failed)
+            {
+                break;
+            }
+        }
+        CHECK(motors.calibration_state() == robot::CalibrationState::Failed);
+        CHECK(motors.last_failure() == robot::FocCalibrationFailure::PermitOrEncoder);
+        CHECK(motors.last_failure_axis() == 0);
+        CHECK(!stage.axis1_enabled_ever);
+        CHECK(!permit.enabled());
+        CHECK(!stage.enabled[0] && !stage.enabled[1]);
+    }
+
+    // C. Verify RotorNoMove and StageAlignFailed diagnostic codes.
+    {
+        robot::MemoryOutputPermit permit;
+        FakeFocStage stage;
+        stage.locked_rotor[0] = true;
+        robot::FocMotorAdapter motors(permit, stage, valid_cfg());
+        CHECK(motors.initialize());
+        robot::TimeUs now = 10000;
+        motors.set_encoders(stage.sample_encoder(0, now), stage.sample_encoder(1, now));
+        CHECK(motors.start_calibration(permit.generation()));
+        for (unsigned ms = 0;
+             ms < 500 && motors.calibration_state() == robot::CalibrationState::Running; ++ms)
+        {
+            now += 1000;
+            motors.set_encoders(stage.sample_encoder(0, now), stage.sample_encoder(1, now));
+            motors.service(now);
+        }
+        CHECK(motors.calibration_state() == robot::CalibrationState::Failed);
+        CHECK(motors.last_failure() == robot::FocCalibrationFailure::RotorNoMove);
+        CHECK(motors.last_failure_axis() == 0);
+    }
+
+    {
+        robot::MemoryOutputPermit permit;
+        FakeFocStage stage;
+        stage.complete_ok = false;
+        robot::FocMotorAdapter motors(permit, stage, valid_cfg());
+        CHECK(motors.initialize());
+        robot::TimeUs now = 10000;
+        motors.set_encoders(stage.sample_encoder(0, now), stage.sample_encoder(1, now));
+        CHECK(motors.start_calibration(permit.generation()));
+        for (unsigned ms = 0;
+             ms < 500 && motors.calibration_state() == robot::CalibrationState::Running; ++ms)
+        {
+            now += 1000;
+            motors.set_encoders(stage.sample_encoder(0, now), stage.sample_encoder(1, now));
+            motors.service(now);
+        }
+        CHECK(motors.calibration_state() == robot::CalibrationState::Failed);
+        CHECK(motors.last_failure() == robot::FocCalibrationFailure::StageAlignFailed);
+        CHECK(motors.last_failure_axis() == 0);
+    }
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -525,6 +670,10 @@ int main(int argc, char **argv)
     else if (name == "torque_to_iq_and_stale_encoder_cutoff")
     {
         test_torque_to_iq_and_stale_encoder_cutoff();
+    }
+    else if (name == "blocking_stage_complete_fresh_axis1_timing_and_emergency")
+    {
+        test_blocking_stage_complete_fresh_axis1_timing_and_emergency();
     }
     else
     {

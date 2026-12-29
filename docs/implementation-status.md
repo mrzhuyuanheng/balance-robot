@@ -14,7 +14,7 @@
 | 通用控制与在线调参 | Controller/ready/reset/step/set_parameter；Standby态通过Request `set <param> <val>` 安全更新PID/LQR增益、倾角/转矩上限与平衡零点 | 实物参数/模型辨识和完整控制验收 |
 | PID | 独立实现速度PI→目标前倾角、姿态PD→前进救车转矩、偏航P→差动；5项增益统一非负并通过SITL闭环验证 | 实车增益整定、目标斜坡、饱和反馈 |
 | LQR | 独立四状态零纵向参考反馈；simulation提供200Hz Joseph-DARE离线增益求解与闭环回归测试 | 实车物理参数辨识、移动参考/积分扩展和实车验证 |
-| 电机与校准生命周期 | `OutputPermit`＋`V4OutputPermit`实现板级GPIO12临界区代次校验与急停永久单向锁存（防TOCTOU）；`FocMotorAdapter`实现1kHz非阻塞逐轴校准（1ms可中止、校准完回Standby自动关GPIO12）、`N·m→Iq`换算与编码器超龄切电；`V4SimpleFocStage`封装`esp_simplefoc`与零二次I²C的`CachedEncoderSensor`；生产`app.cpp`默认仍保持`NullMotors`永不输出 | 实车架空确认电机极对数/Kt/轴符号/门控掉电波形后再在受控配置下切换`FocMotorAdapter`及接入母线电压采样 |
+| 电机与校准生命周期 | `OutputPermit`＋`V4OutputPermit`实现板级GPIO12临界区代次校验与急停永久单向锁存（防TOCTOU）；`FocMotorAdapter`实现1kHz非阻塞逐轴校准（1ms可中止、校准完回Standby自动关GPIO12、阻塞对齐后延迟新拍启动轴1并复查急停、记录失败原因枚举）、`N·m→Iq`换算与编码器超龄切电；`V4SimpleFocStage`封装`esp_simplefoc`与零二次I²C的`CachedEncoderSensor`（初始化调用`motor.init()`并保留零电流ADC偏置诊断，校准期执行真实`driverAlign()`相序/极性对齐）；生产`app.cpp`默认仍保持`NullMotors`永不输出，仅显式开启`CONFIG_ROBOT_V4_BENCH_FOC=y`（默认`n`）时编译架空台架逐轴校准构建（PID/LQR与限值保持未配置，`arm`仍拒绝`not_ready`） | 12V架空台架逐轴校准实测极对数/相序/零角与门控掉电波形、标定真实Kt与控制增益并完成独立硬件禁用设计后再开放平衡输出 |
 | 协议/传输 | ByteTransport、LineProtocol共用；支持`set <param> <val>`、`calibrate`及`telemetry <off|text|binary>`；`telemetry_protocol`实现小端COBS+CRC16-CCITT二进制帧（FastState 88B@50Hz、SystemHealth 48B@5Hz、CommandReply 42B、EventNotice）及流式解码/丢包重启跟踪；TX切换输出模式无裸混编；读错误清半帧；SDK日志隔离 | Foxglove/MCAP可选扩展、无线传输与实机串口负载测量 |
 | 安全与倾倒保护 | RX独立旁路撤销GPIO12锁存/代次；Runtime要求正值max_tilt_rad，倒地禁止arm/reset，平衡超角立即切断输出并锁存Fault::Tilt | 实测倾倒角阈值、母线欠压保护、硬件急停/看门狗与关断时序 |
 | 诊断与高频遥测 | `Text`模式约1Hz原生诊断行；`Binary`模式已在实板经 Tailscale RFC2217 连续验证 42 分钟零 CRC/零丢包/零 `telemetry_dropped`（优化后锁定 50Hz 状态帧＋5Hz 健康帧，未测物理量有效位保持 0） | 更高波特率与真实 FOC 负载下的裕量验证 |

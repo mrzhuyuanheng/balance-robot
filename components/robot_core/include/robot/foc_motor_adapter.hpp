@@ -66,6 +66,17 @@ public:
                                                 float target_iq_a) = 0;
 };
 
+enum class FocCalibrationFailure : std::uint8_t
+{
+    None = 0,
+    InvalidStart,
+    PermitOrEncoder,
+    Timeout,
+    RotorNoMove,
+    PolePairMismatch,
+    StageAlignFailed
+};
+
 // Non-blocking 1kHz dual-axis FOC MotorIO coordinator.
 // Enforces atomic board OutputPermit checks, single-axis-at-a-time abortable calibration,
 // automatic power-down on return to Standby, N*m -> Iq conversion, and stale-encoder cutoff.
@@ -94,11 +105,27 @@ public:
         return axis < 2 ? calibrated_[axis] : FocAxisCalibration{};
     }
 
+    FocCalibrationFailure last_failure() const
+    {
+        return last_failure_;
+    }
+
+    unsigned last_failure_axis() const
+    {
+        return last_failure_axis_;
+    }
+
+    float last_moved_rad() const
+    {
+        return last_moved_rad_;
+    }
+
 private:
     enum class CalStep
     {
         None,
         GateSettle,
+        AxisStart,
         SweepForward,
         SweepBackward,
         SweepSettle,
@@ -132,6 +159,9 @@ private:
     float unwrapped_angle_rad_ = 0.0f;
     float mid_unwrapped_rad_ = 0.0f;
     int detected_direction_ = 0;
+    FocCalibrationFailure last_failure_ = FocCalibrationFailure::None;
+    unsigned last_failure_axis_ = 0;
+    float last_moved_rad_ = 0.0f;
 };
 
 } // namespace robot

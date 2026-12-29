@@ -41,6 +41,7 @@ struct AxisObjects
     std::optional<BLDCDriver3PWM> driver;
     std::optional<InlineCurrentSense> current;
     std::optional<BLDCMotor> motor;
+    V4FocAxisDiagnostics diag{};
     bool ready = false;
 };
 
@@ -104,15 +105,20 @@ bool V4SimpleFocStage::initialize_stage(const FocDriveConfig &config)
         {
             return false;
         }
+        // Save measured zero-current ADC offsets before range validation so USB-only diagnostics
+        // still expose out-of-range voltages if the INA240 supply rail is unpowered.
+        ax.diag.offset_ia_v = ax.current->offset_ia;
+        ax.diag.offset_ib_v = ax.current->offset_ib;
+        ax.diag.pin_a = ax.current->pinA;
+        ax.diag.pin_b = ax.current->pinB;
+        ax.diag.gain_a = ax.current->gain_a;
+        ax.diag.gain_b = ax.current->gain_b;
         if (!std::isfinite(ax.current->offset_ia) || !std::isfinite(ax.current->offset_ib) ||
             ax.current->offset_ia < 0.3f || ax.current->offset_ia > 3.0f ||
             ax.current->offset_ib < 0.3f || ax.current->offset_ib > 3.0f)
         {
             return false;
         }
-        // Skip blocking driverAlign() delays; non-blocking calibration is driven by
-        // FocMotorAdapter.
-        ax.current->skip_align = true;
 
         ax.motor.emplace(config.pole_pairs[axis_idx]);
         auto &motor = *ax.motor;
@@ -131,8 +137,12 @@ bool V4SimpleFocStage::initialize_stage(const FocDriveConfig &config)
         motor.LPF_current_q.Tf = motor.LPF_current_d.Tf = config.current_lpf_tf_s;
         motor.updateCurrentLimit(config.current_limit_a);
         motor.updateVoltageLimit(config.voltage_limit_v);
+        if (!motor.init())
+        {
+            motor.disable();
+            return false;
+        }
         motor.disable();
-        motor.motor_status = FOCMotorStatus::motor_uncalibrated;
         ax.ready = false;
     }
 
@@ -176,10 +186,31 @@ bool V4SimpleFocStage::complete_axis_calibration(unsigned axis,
     }
     auto &ax = impl_->axes[axis];
     auto &motor = *ax.motor;
+    if (!ax.current || !ax.driver)
+    {
+        motor.disable();
+        ax.ready = false;
+        return false;
+    }
+    ax.current->skip_align = false;
+    const int align_res =
+        ax.current->driverAlign(motor.voltage_sensor_align, motor.modulation_centered);
+    ax.driver->setPwm(0.0f, 0.0f, 0.0f);
+    ax.diag.align_result = align_res;
+    ax.diag.pin_a = ax.current->pinA;
+    ax.diag.pin_b = ax.current->pinB;
+    ax.diag.gain_a = ax.current->gain_a;
+    ax.diag.gain_b = ax.current->gain_b;
+    if (align_res <= 0)
+    {
+        motor.disable();
+        ax.ready = false;
+        return false;
+    }
+    // Current sense is already aligned above; skip duplicate driverAlign() inside initFOC().
+    ax.current->skip_align = true;
     motor.sensor_direction = (calibration.sensor_direction >= 0) ? Direction::CW : Direction::CCW;
     motor.zero_electric_angle = calibration.zero_electric_angle_rad;
-    // With sensor_direction, zero_electric_angle and skip_align pre-populated, initFOC() completes
-    // immediately with zero blocking _delay() calls.
     if (!motor.initFOC())
     {
         motor.disable();
@@ -188,6 +219,15 @@ bool V4SimpleFocStage::complete_axis_calibration(unsigned axis,
     }
     ax.ready = true;
     return true;
+}
+
+V4FocAxisDiagnostics V4SimpleFocStage::axis_diagnostics(unsigned axis) const
+{
+    if (!impl_ || axis >= BSP_MOTOR_AXIS_COUNT)
+    {
+        return {};
+    }
+    return impl_->axes[axis].diag;
 }
 
 FocCurrentSample V4SimpleFocStage::run_closed_loop_iq(unsigned axis, float mechanical_angle_rad,
