@@ -13,6 +13,7 @@
 #include "robot/as5600.hpp"
 #include "robot/i2c_register_io.hpp"
 #include "robot/uart_transport.hpp"
+#include "robot/v4_bus_voltage.hpp"
 #include "robot/v4_output_permit.hpp"
 #if CONFIG_ROBOT_V4_BENCH_FOC
 #include "robot/foc_motor_adapter.hpp"
@@ -200,6 +201,8 @@ public:
         diagnostics_.imu_endpoint_initialized = imu_ready;
         diagnostics_.m0_endpoint_initialized = m0_endpoint;
         diagnostics_.m1_endpoint_initialized = m1_endpoint;
+        bus_voltage_.initialize();
+        sample_bus_voltage();
 #if CONFIG_ROBOT_V4_BENCH_FOC
         // Initialize PWM/ADC offsets while GPIO12 stays LOW.
         const bool foc_ok = motors_.initialize();
@@ -273,6 +276,19 @@ public:
     bool is_calibrating() const
     {
         return motors_.calibration_state() == CalibrationState::Running;
+    }
+
+    void resync_encoder_phases()
+    {
+        m0_.resync_status_phase();
+        m1_.resync_status_phase();
+    }
+
+    void sample_bus_voltage()
+    {
+        std::uint16_t mv = 0;
+        latest_bus_voltage_valid_ = bus_voltage_.read_mv(mv);
+        latest_bus_voltage_mv_ = latest_bus_voltage_valid_ ? mv : 0;
     }
 
 #if CONFIG_ROBOT_V4_BENCH_FOC
@@ -443,14 +459,17 @@ public:
         {
             s.flags |= sys_flags::kMotorsReady;
         }
-        // kBusVoltageValid remains 0 until a physical bus voltage divider is sampled.
+        if (latest_bus_voltage_valid_)
+        {
+            s.flags |= sys_flags::kBusVoltageValid;
+        }
         s.mode = snap.mode;
         s.fault = snap.fault;
         s.owner = snap.owner;
         s.calibration = motors_.calibration_state();
         s.m0_magnet_status = diagnostics_.encoders[0].magnet_status;
         s.m1_magnet_status = diagnostics_.encoders[1].magnet_status;
-        s.bus_voltage_mv = 0;
+        s.bus_voltage_mv = latest_bus_voltage_valid_ ? latest_bus_voltage_mv_ : 0;
         s.cmd_speed_mps = snap.reference.speed_mps;
         s.cmd_yaw_rate_radps = snap.reference.yaw_rate_radps;
         s.pitch_offset_rad = snap.pitch_offset_rad;
@@ -488,6 +507,7 @@ private:
     NullMotors motors_;
 #endif
     V4Board board_;
+    V4BusVoltage bus_voltage_;
     I2cRegisterIO imu_io_, m0_io_, m1_io_;
     Bmi160 bmi160_;
     As5600 m0_, m1_;
@@ -504,6 +524,8 @@ private:
     RobotState latest_vehicle_state_{};
     MotorCommand latest_motor_cmd_{};
     std::uint16_t latest_slow_dt_us_ = 0;
+    std::uint16_t latest_bus_voltage_mv_ = 0;
+    bool latest_bus_voltage_valid_ = false;
 };
 
 static_assert(std::is_trivially_copyable<QueuedRequest>::value, "Queues copy values");
@@ -595,13 +617,20 @@ void application_task(void *)
                                                                telemetry_dropped, pub_now);
                     xQueueOverwrite(channels.system_telemetry, &sys);
                 }
+                if (binary_tick % binary_system_divider == 1)
+                {
+                    // Stagger bus ADC2 reads to an idle slow slice so they never collide with
+                    // FastState or AS5600 0x0B magnet-status checks.
+                    app.sample_bus_voltage();
+                }
                 ++binary_tick;
             }
         }
         // Re-anchor cadence after a blocking driverAlign() call (~2.2s) so the next slow tick
-        // does not spuriously trip Fault::Timing.
+        // does not spuriously trip Fault::Timing, and re-align AS5600 0x0B phases to 2ms slices.
         if (cal_blocked)
         {
+            app.resync_encoder_phases();
             cadence.seed(now_us());
             wake = xTaskGetTickCount();
             overrun_streak = 0;
@@ -610,7 +639,7 @@ void application_task(void *)
         // while keeping the 3*1ms + 1*2ms outer period locked to 5000us (200Hz); still
         // yield immediately on multi-tick (e.g. I2C timeout) or sustained overruns.
         const TickType_t slice_ticks =
-            pdMS_TO_TICKS(slice.run_slow ? slow_slice_ms : fast_period_ms);
+            pdMS_TO_TICKS((!cal_blocked && slice.run_slow) ? slow_slice_ms : fast_period_ms);
         if (xTaskDelayUntil(&wake, slice_ticks) == pdTRUE)
         {
             overrun_streak = 0;

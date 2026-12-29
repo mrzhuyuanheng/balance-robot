@@ -261,3 +261,22 @@ idf.py -B build-esp32 build
   - `mode=standby`、`calibration=ready`、`motors_ready=true`、`fault=none`；`control_enabled=false`、`motor_current_valid=false`（`GPIO12` 校准完成后自动拉低），`m0/m1_magnet_status=0x27`，`imu/m0/m1_failures=0`。
   - **待修观察**：校准结束执行 `cal_blocked` 重锚定后，`slow_dt_us` 稳定在 `5999..6001 us`（`6 ms`，原为 `5000 us`），原因是 `cadence.seed()` 将相位归零后仍落入当前慢拍的 `2 ms` 延时（多出 1 ms 错相）。后续代码变更中将在 `cal_blocked` 后直接 `continue` 或按快拍延时消除。
 - 仍未验证：尚未验证母线电压 ADC（`GPIO13`）、闭环 `Iq` 力矩极性与真实电流波形、`Kt` 参数辨识、门控掉电电气波形以及 PID/LQR 实车自平衡控制。
+
+
+## 母线电压 ADC（`GPIO13`）、`50 Hz` 锁相优化与 RFC2217 超时修复（2026-12-29；当前验证）
+
+- **改动与根因修复**：
+  - `As5600::resync_status_phase()` + `app.cpp` 在 `cal_blocked` 重锚定后重同步 `M0/M1` 的 `0x0B` 抽检相位，并以快拍延时结束当前拍（修复校准后 `6 ms` 错相）。
+  - 新增 `V4BusVoltage`（`GPIO13 / ADC2_CH4`，`divider=8.5`，显式拒绝 `ADC_UNIT_1` 以隔离 `esp_simplefoc` 电流采样）。初版在 `binary_tick % 40 == 0` 做 4 次采样，与 `FastState`/`M0 0x0B` 同拍且叠加 `FocMotorAdapter::disable()` 冗余 SVPWM 写入（`imu_age_us ≈ 380 us`），实板在 `seq=10→13` 滑入 `22,000 us` 稳态。
+  - 修复：`FocMotorAdapter::disable()` 在未激活时幂等快速返回（仍调用 `permit_.disable()` 防御性拉低 `GPIO12`）；`V4BusVoltage` 改为 2 次均值并错峰至空闲慢拍 `binary_tick % 40 == 1`（5 Hz）。
+  - 修复 `tools/flash_rfc2217.py`：`esptool.loader` 在导入时将 `DEFAULT_TIMEOUT=3.0s` 绑定进方法 `__defaults__`，直接改模块属性无效；改为包装 `ESPLoader.command` 强制最小超时下限（实测晚间 `DERP(lax)` RTT `354..1178 ms`、0% 丢包，修复前连续失败，修复后 `505,968 B` 一次烧录成功，`93.8 s`，哈希校验通过）。
+- **主机与四套 ESP32 隔离构建**：
+  - `tools/format.py --check`、`git diff --check`、`python3 -m py_compile tools/flash_rfc2217.py` 通过；主机 CTest **72/72** 全部通过（含 `resync_status_phase` 回归与幂等 `disable()` 断言）。
+  - 四套 240 MHz `-O2` 构建：`build-esp32` / `build-v4-pid`: `0x3dee0`（253,664 B，24.2%，`# CONFIG_ROBOT_V4_BENCH_FOC is not set`），`build-v4-lqr`: `0x3de40`（253,504 B，24.2%，`# CONFIG_ROBOT_V4_BENCH_FOC is not set`），`build-v4-bench-foc`: `0x7b870`（505,968 B，48.3%，`CONFIG_ROBOT_V4_BENCH_FOC=y`）。
+- **实板 USB 供电待机实测（12V 机械开关关闭，未下发 `calibrate`）**：
+  - `v4_live_bench_vbus2.cobs` 解码（`1,218` 包 → 续采至 `1,933` 包，`crc_errors=0`，`framing_errors=1` 仅启动切换，`dropped_packets=0`，`out_of_order_packets=0`，`session_resets=0`，`telemetry_dropped=0`）：
+  - **`slow_dt_us`**：`111 / 111` 全部精确 **`5000 us`**；`SystemHealth` 间距中位数 **`200,000 us`**（`87/110` 精确，范围 `199,514..200,486 us`）。
+  - **`FastState`（`1,102` 帧，`seq>=2`）**：**`958` 次精确 `20,000 us`（`50.00 Hz`）**，稳态范围 `19,500..20,486 us`，中位 **`20,000 us`**，彻底消除 `22,000 us` 漂移。
+  - **延迟裕量**：`imu_age_us` 中位数从 `380 us` 降至 **`86 us`**；`enc_age_us` 中位数从 `1,330 us` 降至 **`1,041 us`**。
+  - **母线电压与安全状态**：`bus_voltage_valid=true`（`111/111`），12V 关断下读得 `4.790..4.888 V`（最近 `4.871 V`，USB-C 5V 经肖特基反灌）；`m0/m1_magnet_status=0x27`，`imu/m0/m1_failures=0`，`body_calibrated=true`，`vehicle_state_valid=true`；`status` 返回 `foc_stat cal=idle m0_off=1.657,1.658 m1_off=1.665,1.665 fail=0`；`arm` 被拒绝 `not_ready`（`output_enabled=false`）。
+- 尚未验证：12V 机械开关打开后的实时 3S 电池电压、`calibrate` 后 `5000 us / 50.00 Hz` 锁相验证、架空超低电流闭环 `Iq` 力矩极性与耗时、门控掉电波形、`Kt` 与平衡控制。

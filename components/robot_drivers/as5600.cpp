@@ -57,4 +57,13 @@ EncoderSample As5600::read()
     health_.success(sample_.captured_us);
     return sample_;
 }
+
+void As5600::resync_status_phase()
+{
+    if (status_interval_ > 1)
+    {
+        reads_until_status_ = (initial_phase_ + 1) % status_interval_;
+        phase_seeded_ = true;
+    }
+}
 } // namespace robot

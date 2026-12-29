@@ -211,14 +211,19 @@ bool FocMotorAdapter::start_calibration(std::uint32_t permit_generation)
 
 void FocMotorAdapter::disable()
 {
+    const bool was_active =
+        active_output_ || calibration_state_ == CalibrationState::Running || permit_.enabled();
     command_ = {};
     active_output_ = false;
     latest_current_[0] = {};
     latest_current_[1] = {};
-    stage_.set_open_loop_electrical(0, 0.0f, 0.0f, kThreePiOverTwo);
-    stage_.set_open_loop_electrical(1, 0.0f, 0.0f, kThreePiOverTwo);
-    stage_.disable_axis(0);
-    stage_.disable_axis(1);
+    if (was_active)
+    {
+        stage_.set_open_loop_electrical(0, 0.0f, 0.0f, kThreePiOverTwo);
+        stage_.set_open_loop_electrical(1, 0.0f, 0.0f, kThreePiOverTwo);
+        stage_.disable_axis(0);
+        stage_.disable_axis(1);
+    }
     permit_.disable();
     if (calibration_state_ == CalibrationState::Running)
     {

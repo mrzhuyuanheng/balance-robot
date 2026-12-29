@@ -368,6 +368,12 @@ void test_instant_abort_disarm_and_emergency()
     CHECK(motors.calibration_state() == robot::CalibrationState::Idle);
     CHECK(runtime.snapshot(now).mode == robot::Mode::Standby);
 
+    // Repeated disable() while already idle/disabled keeps permit and both axes safely off.
+    motors.disable();
+    motors.disable();
+    CHECK(!permit.enabled());
+    CHECK(!stage.enabled[0] && !stage.enabled[1]);
+
     // Re-start calibration, then pull hardware/RX EmergencyStop -> permanent revoke latch!
     req.action = robot::Action::Calibrate;
     req.context = {robot::Source::Serial, 1, 3, 3, now};

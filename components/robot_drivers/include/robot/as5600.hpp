@@ -14,6 +14,7 @@ public:
     }
 
     EncoderSample read();
+    void resync_status_phase();
 
     const SampleHealth &health() const
     {

@@ -134,6 +134,29 @@ def main(argv: Optional[List[str]] = None) -> int:
     esptool.loader.DEFAULT_TIMEOUT = args.default_timeout
     esptool.reset.DEFAULT_RESET_DELAY = args.reset_delay
 
+    orig_command = esptool.loader.ESPLoader.command
+
+    def _command_with_min_timeout(
+        self, op=None, data=b"", chk=0, wait_response=True, timeout=args.default_timeout
+    ):
+        if op == self.ESP_SYNC:
+            floor = args.sync_timeout
+        elif op == self.ESP_MEM_END:
+            floor = args.mem_end_timeout
+        else:
+            floor = args.default_timeout
+        effective = max(float(timeout), float(floor))
+        return orig_command(
+            self,
+            op=op,
+            data=data,
+            chk=chk,
+            wait_response=wait_response,
+            timeout=effective,
+        )
+
+    esptool.loader.ESPLoader.command = _command_with_min_timeout
+
     print("Running esptool:", " ".join(cmd))
     esptool.main(cmd)
     return 0

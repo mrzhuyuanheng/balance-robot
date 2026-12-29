@@ -9,7 +9,7 @@
 | 组件 | 职责 | 依赖边界 |
 |---|---|---|
 | dengfoc_v4 | foc a9491a8的BSP原样快照：引脚、公共门控、双I²C | ESP-IDF；保留LICENSE/NOTICE |
-| robot_drivers | Bmi160、As5600、单设备I²C寄存器适配、UART字节收发、V4资源入口 | BSP/IDF与core接口；不依赖app |
+| robot_drivers | Bmi160、As5600、单设备I²C寄存器适配、V4BusVoltage（GPIO13/ADC2_CH4只读母线电压）、UART字节收发、V4资源入口 | BSP/IDF与core接口；不依赖app |
 | robot_core | SI数据、滤波、状态组合、PID/LQR、运行监督、驾驶权、文本与COBS二进制协议 | 纯C++17，不含ESP-IDF/FreeRTOS头 |
 | robot_app | 唯一应用对象、周期/请求编排、独立RX/TX、值快照 | 装配core和drivers |
 
@@ -55,7 +55,8 @@ RobotState必须是校准后车体坐标；位移m、速度m/s、俯仰rad及角
 Bmi160仅通过借用的单设备RegisterIO访问I²C0/0x69。初始化检查chip ID、复位、PMU，显式设置并回读
 ±2g、±1000°/s、200Hz和正常带宽；无自动零偏校准。read检查data-ready并读取数据块。
 未就绪保留原成功时间；读错立即invalid并累计错误；初始化失败保持不可用。无无限重试。
-AS5600各在总线0/1的0x36，启动及恢复后必检0x0B磁场状态，稳定运行期按错峰50Hz周期（每16个快/慢拍、相位2与10，落在2ms慢环拍上）抽检0x0B并每拍读取0x0C双字节原始角度，任何读取或磁场异常立即强制下一拍重检状态。
+AS5600各在总线0/1的0x36，启动及恢复后必检0x0B磁场状态，稳定运行期按错峰50Hz周期（每16个快/慢拍、相位2与10，落在2ms慢环拍上）抽检0x0B并每拍读取0x0C双字节原始角度，任何读取或磁场异常立即强制下一拍重检状态；阻塞校准重锚定节拍后调用`resync_status_phase()`将抽检重新对齐至2ms慢环拍。
+`V4BusVoltage`独占`ADC_UNIT_2`（`GPIO13 / ADC2_CH4`，`divider=8.5`）与`esp_simplefoc`使用的`ADC_UNIT_1`完全隔离，在空闲慢拍`binary_tick % 40 == 1`执行2次均值校准采样（5Hz），避免与`FastState`/AS5600 `0x0B`抽检同拍竞争。
 同一颗AS5600每拍仅通过RegisterIO读取一次，经WheelTracker完成多圈展开与一阶低通测速（停轮零增量正常衰减归零，避免上游SimpleFOC Sensor零速冻结缺陷），同时通过set_encoders供MotorIO复用，绝不二次建i2c_bus重复读取。
 
 ComplementaryFilter首次有效样本以重力倾角初始化；后续用样本时间差计算dt与alpha=tau/(tau+dt)。
@@ -78,6 +79,7 @@ LQR保留四状态`[position_m, speed_mps, pitch_rad, pitch_rate_radps]`零纵�
 
 分配为left=common-differential、right=common+differential，共同量优先，差动受余量限制。
 电机边界仍为N·m。FocMotorAdapter在FocDriveConfig显式配置极对数、正反转符号、转矩常数Kt、母线与限幅电压/电流后，按`target_iq = clamp(sign * torque_nm / Kt, ±current_limit_a)`驱动FocHardwareStage，并在1ms快环执行非阻塞逐轴开环扫角测向与电零点对齐，在轴对齐结束时调用`V4SimpleFocStage::complete_axis_calibration`执行真实`InlineCurrentSense::driverAlign()`校验/修正INA240相序与极性（完成后立即复查急停锁存并将轴1启动推迟到下一拍以获取新鲜时间戳和编码器读数，彻底避开陈旧状态与重复对齐；通过`CachedEncoderSensor`复用单次AS5600读数、不二次创建`i2c_bus`）。`V4SimpleFocStage::initialize_stage`在`GPIO12=LOW`期间执行`current->init()`与`motor.init(); motor.disable();`并保留偏置与对齐诊断字段。校准完成回Standby时立即调用`OutputPermit::disable`拉低GPIO12，编码器读数超龄或急停锁存时切电；校准失败时保存`FocCalibrationFailure`枚举与故障轴/位移以便上报。
+`FocMotorAdapter::disable()`在已处于未激活态时仅执行防御性`permit_.disable()`并跳过重复SVPWM/MCPWM写入，消除待机慢环冗余开销。
 默认生产装配（`CONFIG_ROBOT_V4_BENCH_FOC=n`）继续挂载`NullMotors`保持永不ready、不拉高GPIO12、不猜测任何实物电机参数。仅在显式开启`CONFIG_ROBOT_V4_BENCH_FOC=y`的架空台架校准构建中切换至`V4SimpleFocStage + FocMotorAdapter`（采用已核实V4/2208保守参数：`3.0 V`限压与对齐、`0.3 A`电流限幅、占位`Kt`），且PID/LQR增益、`max_tilt_rad`与`wheel_torque_limit_nm`仍保持未配置/`0`，确保`arm`持续拒绝`not_ready`，仅允许显式`calibrate`逐轴低电压对齐并在`EventNotice`上报校准参数。
 
 ## 6. 状态、安全与所有权

@@ -213,6 +213,37 @@ void decimated_status()
     const unsigned before_recovery = r.status_reads;
     CHECK(encoder.read().valid);
     CHECK(r.status_reads == before_recovery + 1);
+
+    // Regression: after LoopCadence::seed() resets phase to 0, resync_status_phase() must align
+    // M0 (phase=2) and M1 (phase=10) 0x0B reads back onto 2ms slow slices (tick % 4 == 0).
+    Registers r2;
+    r2.regs[0x0c] = 0x04;
+    Registers r3;
+    r3.regs[0x0c] = 0x04;
+    As5600 m0(r2, 16, 2);
+    As5600 m1(r3, 16, 10);
+    for (unsigned i = 0; i < 5; ++i)
+    {
+        CHECK(m0.read().valid);
+        CHECK(m1.read().valid);
+    }
+    m0.resync_status_phase();
+    m1.resync_status_phase();
+    for (unsigned tick = 1; tick <= 32; ++tick)
+    {
+        const unsigned b0 = r2.status_reads;
+        const unsigned b1 = r3.status_reads;
+        CHECK(m0.read().valid);
+        CHECK(m1.read().valid);
+        const bool c0 = r2.status_reads > b0;
+        const bool c1 = r3.status_reads > b1;
+        CHECK(c0 == (tick == 4 || tick == 20));
+        CHECK(c1 == (tick == 12 || tick == 28));
+        if (tick % 4 != 0)
+        {
+            CHECK(!c0 && !c1);
+        }
+    }
 }
 
 int main(int argc, char **argv)

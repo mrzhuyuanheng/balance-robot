@@ -7,17 +7,17 @@
 | 架构与调度 | 4个组件；CPU0跑UART RX/TX，CPU1单所有者跑 `3×1ms + 1×2ms = 5ms`（800Hz均值快环 + 精确200Hz慢环，240MHz + `-O2`），已在实板验证锁定 `slow_dt_us=5000` / `FastState=50.00Hz` | 上板实测真实双轴FOC接入后的最坏周期耗时 |
 | 通用IMU接口 | imu.hpp：initialize/read、SI样本、成功接收时间与valid | 其他IMU按需要实现，当前仅BMI160 |
 | BMI160与预处理 | Bmi160实板识别通过（200Hz，启动有界3次重试）；`ImuMountConfig` 已实车标定（logo朝后 `-X`，绕 `+Z` 旋转 180°）并实板验证静止陀螺零偏自动校准完成（`imu_bias_calibrated=true`、`body_calibrated=true`） | 持续监测多轮热复位可靠性与温度漂移 |
-| 编码器与轮速 | 双AS5600实板磁体状态 `0x27` 持续健康、零错且单拍读取＋错峰50Hz磁场抽检（落在2ms慢环拍上）；`WheelMountConfig` 已实车标定（`M0`左轮 `-1`、`M1`右轮 `+1`） | 桌面实推复核标称 65.5 mm 有效滚动半径 |
+| 编码器与轮速 | 双AS5600实板磁体状态 `0x27` 持续健康、零错且单拍读取＋错峰50Hz磁场抽检（落在2ms慢环拍上，新增 `resync_status_phase()` 供阻塞校准重锚定后对齐相位）；`WheelMountConfig` 已实车标定（`M0`左轮 `-1`、`M1`右轮 `+1`） | 桌面实推复核标称 65.5 mm 有效滚动半径，并上电实测校准后 `5000 us / 50.00 Hz` 锁相 |
 | 通用滤波接口 | AttitudeFilter/reset/update，独立Attitude输出 | 卡尔曼等实现待需要时新增，无占位类 |
 | 互补滤波 | 首次重力初始化、实际dt/tau系数、重复/倒退/间隔/非有限值处理；原生轴roll/pitch及角速度 | 车体坐标/平衡零点校准、实测噪声与参数 |
 | 状态组合 | 单一StateEstimator接入200Hz慢环并已按标称 65.5 mm 轮径（`0.03275 m`）在实板验证输出有效 `RobotState`（`vehicle_state_valid=true`） | 桌面实推复核里程精度，后续配合控制器增益与 12V 电机标定 |
 | 通用控制与在线调参 | Controller/ready/reset/step/set_parameter；Standby态通过Request `set <param> <val>` 安全更新PID/LQR增益、倾角/转矩上限与平衡零点 | 实物参数/模型辨识和完整控制验收 |
 | PID | 独立实现速度PI→目标前倾角、姿态PD→前进救车转矩、偏航P→差动；5项增益统一非负并通过SITL闭环验证 | 实车增益整定、目标斜坡、饱和反馈 |
 | LQR | 独立四状态零纵向参考反馈；simulation提供200Hz Joseph-DARE离线增益求解与闭环回归测试 | 实车物理参数辨识、移动参考/积分扩展和实车验证 |
-| 电机与校准生命周期 | `OutputPermit`＋`V4OutputPermit`实现板级GPIO12临界区代次校验与急停永久单向锁存（防TOCTOU）；`FocMotorAdapter`与`V4SimpleFocStage`在`CONFIG_ROBOT_V4_BENCH_FOC=y`（默认`n`）下已完成实板12V架空双轴FOC校准：`align=1`、`pin=39,36 / 35,34`、`g=2.0,2.0 A/V`、`off=1.658,1.658 / 1.665,1.665 V`、`dir=1/1`、`zero=1.0692/4.4163 rad`、`pole_pairs={7,7}`校验通过，完成后回Standby关闭`GPIO12`（`arm`仍拒绝`not_ready`）；默认生产`app.cpp`仍保持`NullMotors`永不输出 | 修复校准后`cal_blocked`重锚定造成的`6ms`相位偏移；接入母线电压ADC（`GPIO13`）、验证低电流闭环`Iq`力矩符号与门控掉电波形、标定真实`Kt`与控制增益并完成独立硬件禁用设计后再开放平衡输出 |
+| 电机与校准生命周期 | `OutputPermit`＋`V4OutputPermit`实现板级GPIO12临界区代次校验与急停永久单向锁存（防TOCTOU）；`FocMotorAdapter`与`V4SimpleFocStage`在`CONFIG_ROBOT_V4_BENCH_FOC=y`（默认`n`）下已完成实板12V架空双轴FOC校准：`align=1`、`pin=39,36 / 35,34`、`g=2.0,2.0 A/V`、`off=1.658,1.658 / 1.665,1.665 V`、`dir=1/1`、`zero=1.0692/4.4163 rad`、`pole_pairs={7,7}`校验通过，完成后回Standby关闭`GPIO12`（`arm`仍拒绝`not_ready`）；已将`FocMotorAdapter::disable()`优化为未激活幂等快路径（`imu_age_us`中位数由`380 us`降至`86 us`）；默认生产`app.cpp`仍保持`NullMotors`永不输出 | 12V重新上电验证`calibrate`后`5000 us / 50.00 Hz`锁相；验证低电流闭环`Iq`力矩符号与门控掉电波形、标定真实`Kt`与控制增益并完成独立硬件禁用设计后再开放平衡输出 |
 | 协议/传输 | ByteTransport、LineProtocol共用；支持`set <param> <val>`、`calibrate`及`telemetry <off|text|binary>`；`telemetry_protocol`实现小端COBS+CRC16-CCITT二进制帧（FastState 88B@50Hz、SystemHealth 48B@5Hz、CommandReply 42B、EventNotice）及流式解码/丢包重启跟踪；TX切换输出模式无裸混编；读错误清半帧；SDK日志隔离 | Foxglove/MCAP可选扩展、无线传输与实机串口负载测量 |
 | 安全与倾倒保护 | RX独立旁路撤销GPIO12锁存/代次；Runtime要求正值max_tilt_rad，倒地禁止arm/reset，平衡超角立即切断输出并锁存Fault::Tilt | 实测倾倒角阈值、母线欠压保护、硬件急停/看门狗与关断时序 |
-| 诊断与高频遥测 | `Text`模式约1Hz原生诊断行；`Binary`模式已在实板经 Tailscale RFC2217 连续验证 42 分钟零 CRC/零丢包/零 `telemetry_dropped`（优化后锁定 50Hz 状态帧＋5Hz 健康帧，未测物理量有效位保持 0） | 更高波特率与真实 FOC 负载下的裕量验证 |
+| 诊断与高频遥测 | `Text`模式约1Hz原生诊断行；`Binary`模式已在实板经 Tailscale RFC2217 连续验证 42 分钟零 CRC/零丢包/零 `telemetry_dropped`（锁定 `50.00 Hz` 状态帧＋`5.00 Hz` 健康帧）；新增只读 `V4BusVoltage`（`GPIO13 / ADC2_CH4`，`divider=8.5`，错峰至空闲慢拍 `binary_tick%40==1` 采集 2 次均值），USB 供电（12V 关）实测 `bus_voltage_valid=true`（`~4.87 V` 反灌读数） | 12V 上电复核真实 3S 电池电压（`~11.8–12.6 V`）、更高波特率与真实 FOC 负载裕量验证 |
 | 主机模拟、SITL与PC调试台 | tools/support提供命令流演示；tools/flash_rfc2217.py支持高延迟RFC2217远程烧录；simulation提供纯C++17二轮倒立摆闭环SITL与COBS导出；`pc/`提供零外部依赖Python二进制编解码、`.cobs`原始录制/只读回放、POSIX/pyserial/RFC2217实时串口桥接（启动前清DTR/RTS防误进下载模式）与三维/多曲线交互调试台 | 实车方向核对后回放、商家3MF/STL网格替换与模型参数辨识 |
 | 无线 | 仅保留来源类型/业务边界，无手柄、BLE、Wi-Fi实现 | 后续复用请求层接入，不在本轮扩大范围 |
 
@@ -30,7 +30,7 @@
 - 软件禁用不是硬件急停；GPIO12电源衰减、启动绑带、CPU失效、串口丢字节和实时延迟未实测。
 - 样本时间是成功事务完成的接收时间，失败不刷新；100ms年龄和滤波参数为诊断配置，不是实车阈值。
 - GPIO12和六路PWM启动保持低，程序不调用enable、不创建FOC/PWM/电流对象，不自动校准。
-- 没有ADC/相电流/母线电压采样；未猜Kt、采样增益、控制增益或实物限值。
+- 没有相电流闭环采样/真实输出（默认 `NullMotors`）；`GPIO13` 只读母线电压 ADC 已在 USB 供电下验证有效（`~4.87 V` 反灌），12V 电池读数待复核；未猜Kt、控制增益或实物限值。
 
 ## 接入入口
 
