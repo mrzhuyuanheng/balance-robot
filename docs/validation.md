@@ -244,3 +244,20 @@ idf.py -B build-esp32 build
   - 二进制遥测与安全检查（`3095` 包，`crc_errors=0`，`framing_errors=1` 仅启动切换，`dropped_packets=0`，`out_of_order_packets=0`，`session_resets=0`，`telemetry_dropped=0`）：`buses_init=true`、`imu_endpoint_init=true`、`m0/m1_endpoint_init=true`、`imu_chip_init=true`、`imu_bias_calibrated=true`、`body_calibrated=true`、`vehicle_state_valid=true`、`m0/m1_magnet_status=0x27`、`imu/m0/m1_failures=0`；`mode=standby`、`fault=none`、`calibration=idle`、`motors_ready=false`、`control_enabled=false`、`motor_current_valid=false`、`bus_voltage_valid=false`；`slow_dt_us`（127 帧）：`{4789:1, 4998:1, 4999:31, 5000:68, 5001:26}`；`FastState`（1264 帧）：中位周期 `20000 us`（`50.00 Hz`，1133 次精确 `20000 us`，范围 `20000..21009 us`），`imu_age_us=290..1350`、`encoder_age_us=1291..2613`。
   - 命令检查：`status` → `applied`（上报 `EventNotice`：`foc_stat cal=idle m0_off=1.658,1.658 m1_off=1.665,1.665 fail=0`）；`arm` → `rejected reason=not_ready`（`output_enabled=false`，`mode=standby`）。
 - 尚未验证：尚未接入 12V 电池电源，尚未执行 `calibrate` 逐轴对齐，未实测 `driverAlign()` 返回码、电零点、极对数、门控掉电波形、实际 `Kt` 与平衡控制。
+
+
+## 首次 12V 架空台架双轴 FOC 校准实测（2026-12-29；当前验证）
+
+- 测试条件：`build-v4-bench-foc`（提交 `cb98ddf`，`CONFIG_ROBOT_V4_BENCH_FOC=y`），用户确认双轮悬空、3S 电池 12V 机械开关已开启；仅下发 `calibrate` 与只读 `status`，未下发 `arm`/`drive`。
+- 校准过程与耗时：总时长 **`7.74 s`**（`229,823,453 us` → `237,567,585 us`），逐轴低电压对齐（`3.0 V`、`0.3 A` 限幅）期间 `fault=none`、`imu/m0/m1_failures=0`、`session_resets=0`。
+  - `M0` 编码器展开跨度：`1.2287 rad`（`2.5188 → 3.0649 rad`）
+  - `M1` 编码器展开跨度：`1.0983 rad`（`4.9364 → 5.4134 rad`）
+- 实测校准结果（`EventNotice` 原始回报）：
+  - **`foc_m0 dir=1 zero=1.0692 align=1 pin=39,36 g=2.0,2.0 off=1.658,1.658`**
+  - **`foc_m1 dir=1 zero=4.4163 align=1 pin=35,34 g=2.0,2.0 off=1.665,1.665`**
+  - 双轴 `align=1`（相序与极性无需交换或反相，未触发上游 SimpleFOC `CurrentSense.cpp:270` 的 A-B 交换已知缺陷）；`pin=39,36` / `pin=35,34` 与原理图一致，`g=2.0 A/V` 与 `10 mΩ × 50 V/V` 一致。
+  - 双轴 `sensor_direction = +1 (CW)`，`zero_electric_angle_rad` 分别为 `M0=1.0692 rad`、`M1=4.4163 rad`，验证 `pole_pairs={7,7}` 与默认容差通过。
+- 校准后安全状态与遥测（`12,996` 包，`crc_errors=0`，`dropped_packets=0`，`out_of_order_packets=0`，`telemetry_dropped=0`，`framing_errors=1` 仅启动切换）：
+  - `mode=standby`、`calibration=ready`、`motors_ready=true`、`fault=none`；`control_enabled=false`、`motor_current_valid=false`（`GPIO12` 校准完成后自动拉低），`m0/m1_magnet_status=0x27`，`imu/m0/m1_failures=0`。
+  - **待修观察**：校准结束执行 `cal_blocked` 重锚定后，`slow_dt_us` 稳定在 `5999..6001 us`（`6 ms`，原为 `5000 us`），原因是 `cadence.seed()` 将相位归零后仍落入当前慢拍的 `2 ms` 延时（多出 1 ms 错相）。后续代码变更中将在 `cal_blocked` 后直接 `continue` 或按快拍延时消除。
+- 仍未验证：尚未验证母线电压 ADC（`GPIO13`）、闭环 `Iq` 力矩极性与真实电流波形、`Kt` 参数辨识、门控掉电电气波形以及 PID/LQR 实车自平衡控制。
