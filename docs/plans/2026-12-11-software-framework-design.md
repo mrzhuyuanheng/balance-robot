@@ -41,7 +41,7 @@ Bmi160/As5600分别只了解自身寄存器；滤波不知道硬件，控制不�
 ## 3. 数据链与单位
 
 目标控制链为：BMI160 → ImuConditioner（右手车体坐标映射＋静止陀螺零偏） → 姿态滤波 → apply_pitch_offset（平衡零点微调） → StateEstimator（加WheelTracker归一轮反馈） → PID/LQR → 转矩分配 → FOC。
-**当前固件已接通上述全部纯C++处理链及1Hz原生诊断流，但ImuMountConfig、WheelMountConfig与GeometryConfig保持configured=false，未将未标定原生数据当成有效可控RobotState。**
+**当前固件已接通上述全部纯C++处理链，且 `ImuMountConfig`（logo 朝后 `-X`，BMI160 绕 `+Z` 旋转 180°）与 `WheelMountConfig`（`M0` 左轮 `-1`、`M1` 右轮 `+1`）已在实车上完成 4 组动作核对并启用上电静止零偏校准（`body_calibrated=true`）；仅 `GeometryConfig` 保持 `configured=false`（待实测轮胎外径后开启），未将缺少滚动半径的状态当成有效可控 RobotState。**
 
 使用m、s、rad、m/s²、rad/s、N·m、A、V；所有本地时间为单调微秒。
 ImuSample默认是传感器原生轴，成功事务完成后记录接收时间，不声称硬件同步采样时间。

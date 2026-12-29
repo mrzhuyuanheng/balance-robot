@@ -1,16 +1,16 @@
 # 当前实现清单
 
-更新：2026-12-29。阶段：已完成 DengFOC V4 实板首轮 USB 供电只读上电（`ESP32-D0WD-V3 rev v3.1`、8 MB Flash、未接 12V）、42 分钟静止传感器噪声基线分析及 `200 Hz / 50 Hz` 实板时序锁定（`3×1ms + 1×2ms = 5ms`、240 MHz + `-O2`）；已实现编码器多圈展开与测速追踪、IMU 预处理、待机在线调参、纯 C++17 闭环 SITL、紧凑二进制遥测协议、PC 三维与曲线调试台、远程 RFC2217 烧录工具、板级单向锁存输出许可（`V4OutputPermit`）及双轴非阻塞 FOC 适配骨架（`FocMotorAdapter`＋`V4SimpleFocStage`）；生产装配默认仍为 `NullMotors` 无真实电机输出。
+更新：2026-12-29。阶段：已完成 DengFOC V4 实板 USB 供电只读上电（`ESP32-D0WD-V3 rev v3.1`、8 MB Flash、未接 12V）、42 分钟静止传感器噪声基线分析、`200 Hz / 50 Hz` 实板时序锁定（`3×1ms + 1×2ms = 5ms`、240 MHz + `-O2`），以及**实车 `ImuMountConfig`（logo 朝后 `-X`）、`WheelMountConfig`（`M0` 左轮 `-1`、`M1` 右轮 `+1`）标定、上电静止陀螺零偏自动校准（`body_calibrated=true`）与 BMI160 启动有界 3 次重试**；`GeometryConfig` 仍待实测轮胎外径后开启，生产装配默认仍为 `NullMotors` 无真实电机输出。
 
 | 能力 | 已实现 | 仍需完成 |
 |---|---|---|
 | 架构与调度 | 4个组件；CPU0跑UART RX/TX，CPU1单所有者跑 `3×1ms + 1×2ms = 5ms`（800Hz均值快环 + 精确200Hz慢环，240MHz + `-O2`），已在实板验证锁定 `slow_dt_us=5000` / `FastState=50.00Hz` | 上板实测真实双轴FOC接入后的最坏周期耗时 |
 | 通用IMU接口 | imu.hpp：initialize/read、SI样本、成功接收时间与valid | 其他IMU按需要实现，当前仅BMI160 |
-| BMI160与预处理 | Bmi160实板识别通过（200Hz，42分钟静止零错基线已采）；core内ImuConditioner实现右手正交轴映射（det=+1）、静止陀螺零偏采集与晃动/冲击重采、apply_pitch_offset平衡零点微调 | 实板曾出现1次热复位初始化失败（待加有界启动重试/总线恢复）；实机确认安装轴向后开启ImuMountConfig |
-| 编码器与轮速 | 双AS5600实板磁体状态 `0x27` 持续健康、零错且单拍读取＋错峰50Hz磁场抽检（落在2ms慢环拍上）；core内AxisTracker/WheelTracker实现多圈展开、停轮零速归零滤波、漏采/跳变拒绝、双轮年龄与时间差校验 | 实测确认左右轮映射、正反转符号与有效滚动半径后开启WheelMountConfig/GeometryConfig |
+| BMI160与预处理 | Bmi160实板识别通过（200Hz，启动有界3次重试）；`ImuMountConfig` 已实车标定（logo朝后 `-X`，绕 `+Z` 旋转 180°）并实板验证静止陀螺零偏自动校准完成（`imu_bias_calibrated=true`、`body_calibrated=true`） | 持续监测多轮热复位可靠性与温度漂移 |
+| 编码器与轮速 | 双AS5600实板磁体状态 `0x27` 持续健康、零错且单拍读取＋错峰50Hz磁场抽检（落在2ms慢环拍上）；`WheelMountConfig` 已实车标定（`M0`左轮 `-1`、`M1`右轮 `+1`） | 实测轮胎实际外径（滚动半径）后开启 `GeometryConfig` |
 | 通用滤波接口 | AttitudeFilter/reset/update，独立Attitude输出 | 卡尔曼等实现待需要时新增，无占位类 |
 | 互补滤波 | 首次重力初始化、实际dt/tau系数、重复/倒退/间隔/非有限值处理；原生轴roll/pitch及角速度 | 车体坐标/平衡零点校准、实测噪声与参数 |
-| 状态组合 | 单一StateEstimator接入200Hz慢环：配置半径后合并姿态和WheelTracker归一轮反馈 | 固件WheelMountConfig/GeometryConfig仍configured=false，不向Runtime注入未标定状态 |
+| 状态组合 | 单一StateEstimator接入200Hz慢环：配置半径后合并姿态和WheelTracker归一轮反馈 | 固件 `GeometryConfig` 仍 `configured=false`，不向Runtime注入未测半径状态 |
 | 通用控制与在线调参 | Controller/ready/reset/step/set_parameter；Standby态通过Request `set <param> <val>` 安全更新PID/LQR增益、倾角/转矩上限与平衡零点 | 实物参数/模型辨识和完整控制验收 |
 | PID | 独立实现速度PI→目标前倾角、姿态PD→前进救车转矩、偏航P→差动；5项增益统一非负并通过SITL闭环验证 | 实车增益整定、目标斜坡、饱和反馈 |
 | LQR | 独立四状态零纵向参考反馈；simulation提供200Hz Joseph-DARE离线增益求解与闭环回归测试 | 实车物理参数辨识、移动参考/积分扩展和实车验证 |
@@ -24,7 +24,7 @@
 ## 运行边界
 
 - 固件始终运行V4硬件诊断，不再启动DemoRobot。BMI160/双AS5600总会初始化，诊断开关仅控制输出。
-- PID或LQR、ImuMountConfig、WheelMountConfig、GeometryConfig启动默认仍configured=false；max_tilt_rad与转矩上限默认仍为0；NullMotors保持Unavailable/永不ready；arm与calibrate在当前只读固件中均诚实拒绝NotReady。
+- PID或LQR 与 `GeometryConfig` 启动默认仍 `configured=false`（`ImuMountConfig` 与 `WheelMountConfig` 已于 2026-12-29 实车标定启用）；max_tilt_rad与转矩上限默认仍为0；NullMotors保持Unavailable/永不ready；arm与calibrate在当前只读固件中均诚实拒绝NotReady。
 - 互补姿态是原生轴诊断估计，不等于已校准车体状态，不具有绝对yaw能力；没有真实平衡支持。
 - emergency先撤销GPIO12许可，再独立覆盖通知；应用锁存Fault。旧管理请求拒绝；本阶段reset不解除，须重启。
 - 软件禁用不是硬件急停；GPIO12电源衰减、启动绑带、CPU失效、串口丢字节和实时延迟未实测。

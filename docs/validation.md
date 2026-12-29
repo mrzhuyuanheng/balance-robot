@@ -203,3 +203,14 @@ idf.py -B build-esp32 build
 - 待加固观察：在连续复位烧录后首次冷/热启动期间曾捕获 1 次 `imu_endpoint_init=false`、`imu_chip_init=false`、`imu_failures=1`（再次干净复位后恢复 `imu_chip_init=true`、`imu_failures=0`），后续建议在 `Bmi160::initialize()` 或启动阶段补充有界重试与 I²C0 总线恢复检查。
 - 最终三套 ESP32 固件构建（240 MHz + `CONFIG_COMPILER_OPTIMIZATION_PERF=y`）：`build-esp32`: `0x3b5e0`（243,168 B），`build-v4-pid`: `0x3b5e0`（243,168 B），`build-v4-lqr`: `0x3b590`（243,088 B），最小 1 MiB 应用分区剩余 77%；主机 CTest **71/71**、`tools/format.py --check` 与 `git diff --check` 通过。
 - 仍未验证范围：实物车体/IMU 轴向与左右轮正反转方向核对、12V 供电与电机极对数/Kt 标定、真实电流环 FOC 耗时与门控掉电波形、实车自平衡控制。
+
+
+## 实车 IMU 车体坐标映射、左右轮极性标定与零偏校准实测（2026-12-29；当前验证）
+
+- 4 组实车动作反算（USB 供电、未接 12V，选定 **logo 面朝后 `-X`**）：
+  - `ImuMountConfig v4_imu_mount{true, {0, 1, 2}, {-1, -1, 1}}`（绕 `+Z` 旋转 180°，`det = +1`）：直立静止 `roll = -0.06°`、`pitch = -2.61°`；车头前倾 `pitch = +30.31°`、峰值 `gyro_y = +1.02 rad/s`、`roll = -0.39°`；向左歪斜 `roll = -35.49°`、峰值 `gyro_x = -0.90 rad/s`。
+  - `WheelMountConfig v4_wheel_mount{true, 0, 1, -1, 1, 25000, 5000}`：仅拨左轮向前时 `M0` 减小 `-4.16 rad`（`dL = +4.16 rad`、`dR = +0.05 rad`）；仅拨右轮向前时 `M1` 增大 `+6.99 rad`（`dL = -0.02 rad`、`dR = +6.99 rad`）；与车头前倾瞬间双轮相对角变化交叉一致。
+- BMI160 启动加固：`Application::initialize()` 在 `imu_endpoint` 成功后对 `bmi160_.initialize()` 增加有界 3 次重试（间隔 20 ms）。
+- 实板烧录后验证（`build-v4-pid` `--app-only`，抓包 `32,309 B` / `366` 包，零 CRC/零丢包/零 I²C 错）：`first_sys_bias_cal=false` → **`last_sys_bias_cal=true`（`imu_bias_calibrated=true`、`body_calibrated=true`）**；去零偏后静止体轴陀螺仪 `(+0.00041, -0.00176, -0.00163) rad/s`，直立 `accel = (+0.0401, -0.0144, +9.4403) m/s²`、`roll = -0.0056 rad`、`pitch = -0.0082 rad`；`slow_dt_us = 5000`（34/34），`FastState = 20000 us` / **`50.00 Hz`**（322/330），`imu_age_us = 126..163 us`，`encoder_age_us = 1190..1323 us`，`m0/m1_magnet_status = 0x27`，`telemetry_dropped = 0`。`vehicle_state_valid=false`、`motor_current_valid=false`、`bus_voltage_valid=false` 保持诚实未启用。
+- 三套 240 MHz `-O2` 固件构建大小：`build-esp32` / `build-v4-pid`: `0x3b590`（243,088 B），`build-v4-lqr`: `0x3b550`（243,024 B）；主机 CTest **71/71**、`tools/format.py --check`、`git diff --check` 通过。
+- 仍未验证范围：实际轮胎外径（`GeometryConfig` 仍 `configured=false`）、12V 供电与电机极对数/Kt 标定、真实 FOC 电流环耗时与门控掉电波形、PID/LQR 实车自平衡。

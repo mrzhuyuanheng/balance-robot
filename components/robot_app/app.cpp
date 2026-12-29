@@ -47,8 +47,12 @@ constexpr TelemetryMode default_telemetry_mode = TelemetryMode::Off;
 constexpr RuntimeConfig diagnostic_runtime_config{{5000000, 0, 0},       0, 0, 0, 0,
                                                   default_telemetry_mode};
 constexpr ComplementaryConfig diagnostic_filter_config{0.5f, 0.1f};
-// Stationary bias collection criteria (200 samples @ 200Hz = 1s); mount stays unconfigured.
+// Stationary bias collection criteria (200 samples @ 200Hz = 1s).
 constexpr ImuBiasConfig default_imu_bias_config{200, 0.15f, 8.5f, 11.0f, 0.08f};
+// Verified on physical DengFOC V4 chassis with logo facing rear (-X):
+// BMI160 is rotated 180 deg around +Z (det = +1); M0 is left (-1), M1 is right (+1).
+constexpr ImuMountConfig v4_imu_mount{true, {0, 1, 2}, {-1, -1, 1}};
+constexpr WheelMountConfig v4_wheel_mount{true, 0, 1, -1, 1, 25000, 5000};
 // Diagnostic 1kHz encoder tracking parameters, not physical vehicle tuning constants.
 constexpr AxisTrackerConfig diagnostic_axis_config{0.015f, 0.05f, 2.0f};
 constexpr TimeUs display_max_age_us = 100000; // Display only, not vehicle safety.
@@ -91,9 +95,9 @@ public:
         : runtime_(controller_, diagnostic_runtime_config), bmi160_(imu_io_),
           m0_(m0_io_, encoder_status_interval, m0_status_phase),
           m1_(m1_io_, encoder_status_interval, m1_status_phase),
-          imu_conditioner_(ImuMountConfig{}, default_imu_bias_config),
+          imu_conditioner_(v4_imu_mount, default_imu_bias_config),
           diagnostic_filter_(diagnostic_filter_config), vehicle_filter_(diagnostic_filter_config),
-          wheels_(diagnostic_axis_config, WheelMountConfig{}), estimator_(GeometryConfig{})
+          wheels_(diagnostic_axis_config, v4_wheel_mount), estimator_(GeometryConfig{})
     {
     }
 
@@ -106,7 +110,19 @@ public:
         const bool m0_endpoint = m0_io_.initialize(board_, 0, 0x36);
         const bool m1_endpoint = m1_io_.initialize(board_, 1, 0x36);
         diagnostics_.buses_initialized = buses;
-        diagnostics_.imu_endpoint_initialized = imu_endpoint && bmi160_.initialize();
+        bool imu_ready = false;
+        if (imu_endpoint)
+        {
+            for (unsigned attempt = 0; attempt < 3 && !imu_ready; ++attempt)
+            {
+                if (attempt > 0)
+                {
+                    vTaskDelay(pdMS_TO_TICKS(20));
+                }
+                imu_ready = bmi160_.initialize();
+            }
+        }
+        diagnostics_.imu_endpoint_initialized = imu_ready;
         diagnostics_.m0_endpoint_initialized = m0_endpoint;
         diagnostics_.m1_endpoint_initialized = m1_endpoint;
     }
@@ -140,8 +156,8 @@ public:
         auto filter_sample = diagnostics_.imu;
         filter_sample.valid = diagnostics_.imu_health.valid(now_us(), display_max_age_us);
         diagnostics_.attitude = diagnostic_filter_.update(filter_sample);
-        // ImuMountConfig, WheelMountConfig and GeometryConfig remain configured=false
-        // until physical IMU frame, wheel signs and rolling radius are verified on hardware.
+        // ImuMountConfig and WheelMountConfig are verified on hardware; GeometryConfig
+        // remains configured=false until physical tire rolling radius is measured.
         const auto body_imu = imu_conditioner_.update(filter_sample);
         const auto body_attitude =
             apply_pitch_offset(vehicle_filter_.update(body_imu), runtime_.pitch_offset_rad());
