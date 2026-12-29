@@ -17,6 +17,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -442,6 +443,71 @@ class PcTelemetryTests(unittest.TestCase):
             self.assertAlmostEqual(snap["latest_fast"]["pitch_rad"], -0.15, places=4)
             self.assertEqual(snap["latest_system"]["mode"], "standby")
             self.assertEqual(rec_path.read_bytes(), tx_wire)
+
+    def test_06_pyserial_stream_rfc2217_dtr_rts_and_no_write_timeout(self) -> None:
+        from pc.workbench import _PySerialStream
+
+        calls: list[tuple[str, dict[str, object], list[tuple[str, object]]]] = []
+
+        class FakeSerial:
+            def __init__(self, events: list[tuple[str, object]]) -> None:
+                self._events = events
+                self._dtr = True
+                self._rts = True
+
+            @property
+            def dtr(self) -> bool:
+                return self._dtr
+
+            @dtr.setter
+            def dtr(self, value: bool) -> None:
+                self._dtr = value
+                self._events.append(("dtr", value))
+
+            @property
+            def rts(self) -> bool:
+                return self._rts
+
+            @rts.setter
+            def rts(self, value: bool) -> None:
+                self._rts = value
+                self._events.append(("rts", value))
+
+            def open(self) -> None:
+                self._events.append(("open", None))
+
+            def close(self) -> None:
+                self._events.append(("close", None))
+
+        def fake_serial_for_url(port: str, **kwargs: object) -> FakeSerial:
+            events: list[tuple[str, object]] = []
+            calls.append((port, dict(kwargs), events))
+            return FakeSerial(events)
+
+        with patch("serial.serial_for_url", side_effect=fake_serial_for_url):
+            rfc_stream = _PySerialStream("rfc2217://127.0.0.1:4000?ign_set_control", 115200)
+            rfc_stream.close()
+            sock_stream = _PySerialStream("socket://127.0.0.1:4000", 115200)
+            sock_stream.close()
+
+        self.assertEqual(len(calls), 2)
+        rfc_port, rfc_kwargs, rfc_events = calls[0]
+        self.assertEqual(rfc_port, "rfc2217://127.0.0.1:4000?ign_set_control")
+        self.assertIs(rfc_kwargs.get("do_not_open"), True)
+        self.assertNotIn("write_timeout", rfc_kwargs)
+        self.assertEqual(
+            rfc_events[:3],
+            [("dtr", False), ("rts", False), ("open", None)],
+        )
+
+        sock_port, sock_kwargs, sock_events = calls[1]
+        self.assertEqual(sock_port, "socket://127.0.0.1:4000")
+        self.assertIs(sock_kwargs.get("do_not_open"), True)
+        self.assertIn("write_timeout", sock_kwargs)
+        self.assertEqual(
+            sock_events[:3],
+            [("dtr", False), ("rts", False), ("open", None)],
+        )
 
 
 if __name__ == "__main__":

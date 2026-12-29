@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from typing import Any, Dict, List, Optional, Union
 
 try:
@@ -112,14 +113,21 @@ class _PySerialStream:
         import serial
 
         self._serial_exc = serial.SerialException
-        self._ser = serial.serial_for_url(
-            port,
-            baudrate=baudrate,
-            timeout=0.05,
-            write_timeout=1.0,
-            dsrdtr=False,
-            rtscts=False,
-        )
+        kwargs: Dict[str, Any] = {
+            "baudrate": baudrate,
+            "timeout": 0.05,
+            "dsrdtr": False,
+            "rtscts": False,
+        }
+        # pyserial's rfc2217 backend raises NotImplementedError if write_timeout is set.
+        if not port.lower().startswith("rfc2217://"):
+            kwargs["write_timeout"] = 1.0
+        # Default SerialBase dtr=True makes esp_rfc2217_server force ESP32 ROM download mode
+        # on open(); clear DTR/RTS beforehand so open() sends DTR_OFF + RTS_OFF (normal boot).
+        self._ser = serial.serial_for_url(port, do_not_open=True, **kwargs)
+        self._ser.dtr = False
+        self._ser.rts = False
+        self._ser.open()
 
     def read_chunk(self, max_bytes: int = 512) -> bytes:
         ser = self._ser
@@ -179,6 +187,8 @@ class LiveSerialBridge:
         self._stream: Optional[Union[_PosixSerialStream, _PySerialStream]] = None
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
+        self._started_monotonic: float = 0.0
+        self._binary_retry_delays: List[float] = []
         self._wire_bytes = 0
         self._fast_frames: List[Dict[str, Any]] = []
         self._system_frames: List[Dict[str, Any]] = []
@@ -199,6 +209,14 @@ class LiveSerialBridge:
             if self._record_path is not None:
                 self._recorder = CobsLogRecorder(self._record_path)
             self._stop_event.clear()
+            self._started_monotonic = time.monotonic()
+            # esp_rfc2217_server triggers a normal HardReset on connect, so retry switching to
+            # binary telemetry after boot settles if no valid packet has arrived yet.
+            self._binary_retry_delays = (
+                [1.8, 3.5]
+                if (self.auto_binary_on_open and self.port.lower().startswith("rfc2217://"))
+                else []
+            )
             self._thread = threading.Thread(
                 target=self._reader_loop, name="v4_serial_rx", daemon=True
             )
@@ -279,6 +297,16 @@ class LiveSerialBridge:
 
     def _reader_loop(self) -> None:
         while not self._stop_event.is_set():
+            if self._binary_retry_delays:
+                should_retry = False
+                with self._lock:
+                    if self._decoder.stats.packets_ok > 0:
+                        self._binary_retry_delays.clear()
+                    elif time.monotonic() - self._started_monotonic >= self._binary_retry_delays[0]:
+                        self._binary_retry_delays.pop(0)
+                        should_retry = True
+                if should_retry:
+                    self.send_command("telemetry binary")
             stream = self._stream
             if stream is None:
                 break
@@ -478,7 +506,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         "--serial-port",
         "-p",
         required=True,
-        help="串口设备或网络 URL，如 /dev/ttyUSB0、COM3、rfc2217://100.x.y.z:4000",
+        help="串口设备或网络 URL，如 /dev/ttyUSB0、COM3、rfc2217://100.x.y.z:4000?ign_set_control",
     )
     p_live.add_argument("--baud", type=int, default=115200)
     p_live.add_argument("--record", help="同步录制原始 .cobs 文件路径")
