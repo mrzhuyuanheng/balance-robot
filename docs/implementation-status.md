@@ -1,13 +1,13 @@
 # 当前实现清单
 
-更新：2026-12-28。阶段：完成CPU1双速率（1kHz/200Hz）调度、编码器多圈展开与测速追踪、IMU预处理、待机在线调参、纯C++17闭环SITL、紧凑二进制遥测协议、PC三维与曲线调试台、板级单向锁存输出许可（`V4OutputPermit`）及双轴非阻塞FOC适配骨架（`FocMotorAdapter`＋`V4SimpleFocStage`）；尚未上板，生产装配默认仍为`NullMotors`无真实电机输出。
+更新：2026-12-29。阶段：已完成 DengFOC V4 实板首轮 USB 供电只读上电（`ESP32-D0WD-V3 rev v3.1`、8 MB Flash、未接 12V）、42 分钟静止传感器噪声基线分析及 `200 Hz / 50 Hz` 实板时序锁定（`3×1ms + 1×2ms = 5ms`、240 MHz + `-O2`）；已实现编码器多圈展开与测速追踪、IMU 预处理、待机在线调参、纯 C++17 闭环 SITL、紧凑二进制遥测协议、PC 三维与曲线调试台、远程 RFC2217 烧录工具、板级单向锁存输出许可（`V4OutputPermit`）及双轴非阻塞 FOC 适配骨架（`FocMotorAdapter`＋`V4SimpleFocStage`）；生产装配默认仍为 `NullMotors` 无真实电机输出。
 
 | 能力 | 已实现 | 仍需完成 |
 |---|---|---|
-| 架构与调度 | 4个组件；CPU0跑UART RX/TX，CPU1单所有者跑1kHz快环+200Hz慢环（LoopCadence），同线程串行访问I²C0无锁争用 | 上板实测真实双轴FOC接入后的最坏周期耗时 |
+| 架构与调度 | 4个组件；CPU0跑UART RX/TX，CPU1单所有者跑 `3×1ms + 1×2ms = 5ms`（800Hz均值快环 + 精确200Hz慢环，240MHz + `-O2`），已在实板验证锁定 `slow_dt_us=5000` / `FastState=50.00Hz` | 上板实测真实双轴FOC接入后的最坏周期耗时 |
 | 通用IMU接口 | imu.hpp：initialize/read、SI样本、成功接收时间与valid | 其他IMU按需要实现，当前仅BMI160 |
-| BMI160与预处理 | Bmi160独立实现（200Hz）；core内ImuConditioner实现右手正交轴映射（det=+1）、静止陀螺零偏采集与晃动/冲击重采、apply_pitch_offset平衡零点微调 | 实机确认安装轴向后开启ImuMountConfig |
-| 编码器与轮速 | As5600 1kHz单次读取＋错峰50Hz磁场状态抽检（异常立即重检）；core内AxisTracker/WheelTracker实现多圈展开、停轮零速归零滤波、漏采/跳变拒绝、双轮年龄与时间差校验，并经set_encoders供MotorIO复用 | 实测确认左右轮映射、正反转符号与有效滚动半径后开启WheelMountConfig/GeometryConfig |
+| BMI160与预处理 | Bmi160实板识别通过（200Hz，42分钟静止零错基线已采）；core内ImuConditioner实现右手正交轴映射（det=+1）、静止陀螺零偏采集与晃动/冲击重采、apply_pitch_offset平衡零点微调 | 实板曾出现1次热复位初始化失败（待加有界启动重试/总线恢复）；实机确认安装轴向后开启ImuMountConfig |
+| 编码器与轮速 | 双AS5600实板磁体状态 `0x27` 持续健康、零错且单拍读取＋错峰50Hz磁场抽检（落在2ms慢环拍上）；core内AxisTracker/WheelTracker实现多圈展开、停轮零速归零滤波、漏采/跳变拒绝、双轮年龄与时间差校验 | 实测确认左右轮映射、正反转符号与有效滚动半径后开启WheelMountConfig/GeometryConfig |
 | 通用滤波接口 | AttitudeFilter/reset/update，独立Attitude输出 | 卡尔曼等实现待需要时新增，无占位类 |
 | 互补滤波 | 首次重力初始化、实际dt/tau系数、重复/倒退/间隔/非有限值处理；原生轴roll/pitch及角速度 | 车体坐标/平衡零点校准、实测噪声与参数 |
 | 状态组合 | 单一StateEstimator接入200Hz慢环：配置半径后合并姿态和WheelTracker归一轮反馈 | 固件WheelMountConfig/GeometryConfig仍configured=false，不向Runtime注入未标定状态 |
@@ -17,8 +17,8 @@
 | 电机与校准生命周期 | `OutputPermit`＋`V4OutputPermit`实现板级GPIO12临界区代次校验与急停永久单向锁存（防TOCTOU）；`FocMotorAdapter`实现1kHz非阻塞逐轴校准（1ms可中止、校准完回Standby自动关GPIO12）、`N·m→Iq`换算与编码器超龄切电；`V4SimpleFocStage`封装`esp_simplefoc`与零二次I²C的`CachedEncoderSensor`；生产`app.cpp`默认仍保持`NullMotors`永不输出 | 实车架空确认电机极对数/Kt/轴符号/门控掉电波形后再在受控配置下切换`FocMotorAdapter`及接入母线电压采样 |
 | 协议/传输 | ByteTransport、LineProtocol共用；支持`set <param> <val>`、`calibrate`及`telemetry <off|text|binary>`；`telemetry_protocol`实现小端COBS+CRC16-CCITT二进制帧（FastState 88B@50Hz、SystemHealth 48B@5Hz、CommandReply 42B、EventNotice）及流式解码/丢包重启跟踪；TX切换输出模式无裸混编；读错误清半帧；SDK日志隔离 | Foxglove/MCAP可选扩展、无线传输与实机串口负载测量 |
 | 安全与倾倒保护 | RX独立旁路撤销GPIO12锁存/代次；Runtime要求正值max_tilt_rad，倒地禁止arm/reset，平衡超角立即切断输出并锁存Fault::Tilt | 实测倾倒角阈值、母线欠压保护、硬件急停/看门狗与关断时序 |
-| 诊断与高频遥测 | `Text`模式约1Hz原生诊断行；`Binary`模式CPU1非阻塞投递50Hz状态帧＋5Hz健康/背压帧（满队计数不阻塞控制，未测物理量有效位保持0） | 实机采集波形、丢包率与串口高波特率裕量验证 |
-| 主机模拟、SITL与PC调试台 | tools/support提供命令流演示；simulation提供纯C++17二轮倒立摆非线性动力学、虚拟6轴IMU/12-bit编码器、1kHz/200Hz闭环SITL与COBS二进制流导出；`pc/`提供零外部依赖Python二进制编解码（与C++逐字节一致）、`.cobs`原始录制/只读回放/诚实CSV导出、POSIX串口实时桥接与三维/多曲线交互调试台（只读回放物理阻断命令出口） | 实车采集数据回放、商家3MF/STL网格替换与模型参数辨识 |
+| 诊断与高频遥测 | `Text`模式约1Hz原生诊断行；`Binary`模式已在实板经 Tailscale RFC2217 连续验证 42 分钟零 CRC/零丢包/零 `telemetry_dropped`（优化后锁定 50Hz 状态帧＋5Hz 健康帧，未测物理量有效位保持 0） | 更高波特率与真实 FOC 负载下的裕量验证 |
+| 主机模拟、SITL与PC调试台 | tools/support提供命令流演示；tools/flash_rfc2217.py支持高延迟RFC2217远程烧录；simulation提供纯C++17二轮倒立摆闭环SITL与COBS导出；`pc/`提供零外部依赖Python二进制编解码、`.cobs`原始录制/只读回放、POSIX/pyserial/RFC2217实时串口桥接（启动前清DTR/RTS防误进下载模式）与三维/多曲线交互调试台 | 实车方向核对后回放、商家3MF/STL网格替换与模型参数辨识 |
 | 无线 | 仅保留来源类型/业务边界，无手柄、BLE、Wi-Fi实现 | 后续复用请求层接入，不在本轮扩大范围 |
 
 ## 运行边界

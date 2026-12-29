@@ -28,11 +28,12 @@ namespace robot
 {
 namespace
 {
-constexpr unsigned fast_period_ms = 1; // 1kHz inner encoder/FOC slice on CPU1.
-constexpr unsigned slow_divider = 5;   // 200Hz outer IMU/attitude/balance slice.
-constexpr unsigned encoder_status_interval = 20;
-constexpr unsigned m0_status_phase = 2; // Checks on 4,24,44... never colliding with 5,10,15...
-constexpr unsigned m1_status_phase = 7;
+constexpr unsigned fast_period_ms = 1; // 1ms fast slice (3 per 5ms outer frame).
+constexpr unsigned slow_slice_ms = 2;  // 2ms slow slice covering dual-I2C + BMI160 (3*1+2=5ms).
+constexpr unsigned slow_divider = 4;   // 4 encoder/FOC slices per 5ms (800Hz avg / 200Hz outer).
+constexpr unsigned encoder_status_interval = 16; // 50Hz per-axis AS5600 magnet check.
+constexpr unsigned m0_status_phase = 2;          // Checks on 2ms slow slices 4, 20, 36...
+constexpr unsigned m1_status_phase = 10;         // Checks on 2ms slow slices 12, 28, 44...
 constexpr unsigned request_capacity = 4;
 constexpr unsigned reply_capacity = 8;
 constexpr unsigned fast_telemetry_capacity = 4;
@@ -338,6 +339,7 @@ void application_task(void *)
     Application app;
     app.initialize();
     auto wake = xTaskGetTickCount();
+    unsigned overrun_streak = 0;
     LoopCadence cadence(slow_divider);
     cadence.seed(now_us());
     TimeUs last_diagnostic = 0;
@@ -408,11 +410,24 @@ void application_task(void *)
                 ++binary_tick;
             }
         }
-        // A bus failure must not create high-priority catch-up loops starving RX.
-        if (xTaskDelayUntil(&wake, pdMS_TO_TICKS(fast_period_ms)) == pdFALSE)
+        // Allow a single isolated 1ms slip so the next slice absorbs a sub-ms tail
+        // while keeping the 3*1ms + 1*2ms outer period locked to 5000us (200Hz); still
+        // yield immediately on multi-tick (e.g. I2C timeout) or sustained overruns.
+        const TickType_t slice_ticks =
+            pdMS_TO_TICKS(slice.run_slow ? slow_slice_ms : fast_period_ms);
+        if (xTaskDelayUntil(&wake, slice_ticks) == pdTRUE)
         {
-            vTaskDelay(1);
-            wake = xTaskGetTickCount();
+            overrun_streak = 0;
+        }
+        else
+        {
+            ++overrun_streak;
+            if (overrun_streak > 1 || xTaskGetTickCount() != wake)
+            {
+                vTaskDelay(1);
+                wake = xTaskGetTickCount();
+                overrun_streak = 0;
+            }
         }
     }
 }

@@ -182,3 +182,24 @@ idf.py -B build-esp32 build
 - 板级原子输出许可与统一急停代次（`robot_core/include/robot/output_permit.hpp`、`robot_drivers/v4_output_permit.cpp`）：在临界区内统一封装 `dengfoc_v4` 的 `GPIO12` 公共门控与单向永久急停锁存 `latched_`；修复此前 `EmergencyStop` 与底层 BSP 门控初始代次分离的问题，且一旦触发 `revoke_emergency`，直至 MCU 重启前即便传入最新代次调用 `acquire_enable` 也会在临界区内原子失败（消除先查代次再使能的 TOCTOU 窗口）。
 - 非阻塞 1 kHz 双轴 FOC 协调器与零二次 I²C 硬件级（`robot_core/foc_motor_adapter.cpp`、`robot_drivers/v4_foc_stage.cpp`）：`FocDriveConfig` 默认全部 `configured=false` 且零参数（不猜任何实物电机常数）；`FocMotorAdapter` 按 1 ms 节拍逐轴执行开环扫角测向、极对数一致性校验与电零点对齐（校准期间绝不同时使能两轴，收到 `disarm`/`emergency` 或编码器丢样本 1 ms 内切电，校准完成回 `Standby` 自动拉低 `GPIO12`），运行期执行 `N·m → Iq` 换算与编码器超龄切电；`V4SimpleFocStage` 将 Arduino/SimpleFOC 头文件严格隔离在 `.cpp` 内部，通过 `CachedEncoderSensor` 喂入 `CPU1` 单次读取的 AS5600 角度（零二次 `i2c_bus` 访问）并采用 `move → loopFOC` 无延迟电流环顺序。生产装配 `app.cpp` 已切换至 `V4OutputPermit`，同时严格保持默认 `NullMotors` 不输出真实电机信号。
 - TDD 与全量构建验证：新增 7 项测试（`board.permit_atomic_gate`、`board.permit_permanent_latch`、`foc.unconfigured_and_bad_stage`、`foc.nonblocking_dual_axis_calibration`、`foc.instant_abort_disarm_and_emergency`、`foc.calibration_faults_rotor_stall_and_encoder_drop`、`foc.torque_to_iq_and_stale_encoder_cutoff`）全部先观察 RED 失败再实现转 GREEN（其间捕获并修复了校准态 `write({})` 误关电源许可的边界）；主机 CTest **71/71** 全部通过，`tools/format.py --check` 与 `git diff --check` 通过；三种 ESP32 配置均编译链接通过（`build-esp32`: `0x3eb60`，`build-v4-pid`: `0x3ebb0`，`build-v4-lqr`: `0x3eb40`）。尚未上板接电机实测电流环耗时或门控掉电波形。
+
+
+## 实板首轮 USB 只读上电、42 分钟静止基线与 200Hz/50Hz 时序锁定（2026-12-29；当前验证）
+
+- 硬件与安全边界：真实 DengFOC V4 板通过 Tailscale RFC2217 远程连接验证（`ESP32-D0WD-V3 revision v3.1`、40 MHz 晶振、检测到 **8 MB SPI Flash `8192k`**、`MAC f8:b3:b7:aa:d9:f8`）；全程仅 **USB 供电、未接 12V**，`NullMotors` 禁用物理输出。`status` 返回 `mode=standby ready=0 output=disabled`，`arm` 返回 `rejected reason=not_ready`，二进制遥测诚实保持 `body_calibrated=0`、`vehicle_state_valid=0`、`motor_current_valid=0`、`bus_voltage_valid=0`。
+- 工具修复与远程烧录：`pc/workbench.py` 在打开 `rfc2217://` 前清零 `dtr/rts`（避免 `esp_rfc2217_server` 收到 `SET_CONTROL_DTR_ON` 误入下载模式）、省略 `write_timeout` 并增加启动后重试 `telemetry binary`（`2b35713`）；新增 `tools/flash_rfc2217.py`（可配置 `--network-timeout` 默认 12 s 与 `esptool` 同步超时），适配高延迟 `DERP(lax/sfo)` 约 363–506 ms RTT。
+- 42 分钟静止传感器噪声与漂移基线（修复前 160 MHz Debug 固件，样本 `57,344` 条 `FastState` + `5,735` 条 `SystemHealth`，持续 `2523.09 s`，`63,080` 包零 CRC/零丢包/零 I²C 错误）：
+  - BMI160：`accel_x = -0.1155 ± 0.0144 m/s²`，`accel_y = +0.1006 ± 0.0137 m/s²`，`accel_z = +9.4320 ± 0.0181 m/s²`，`|accel| = 9.4332 ± 0.0181 m/s²`（范围 `[9.3599, 9.5171]`，位于 `default_imu_bias_config` `[8.5, 11.0]` 内）。
+  - BMI160 陀螺仪（原生未校准）：`gyro_x = -0.00776 ± 0.00127 rad/s`，`gyro_y = -0.00791 ± 0.00111 rad/s`，`gyro_z = +0.00103 ± 0.00105 rad/s`，60 s 均值标准差 `< 0.0001 rad/s`，最大 `|gyro| = 0.01437 rad/s`（限值 `0.15`），峰峰值 `0.01224 rad/s`（限值 `0.08`）。
+  - 双 AS5600：`m0/m1` 磁体状态全部为 `0x27`（健康），静态峰峰值抖动均为 `1.00 LSB`（`0.001534 rad`）；经 `WheelTracker` 滤波后产生最高 `±0.0903 rad/s` 量化脉冲，但全局均值趋零（`m0 = -0.000002`、`m1 = +0.000007 rad/s`）。
+- 实板控制周期诊断与三阶段实测对比：
+
+| 阶段 | 配置 | `slow_dt_us` | `FastState` 周期 / 频率 | `imu_age_us` | `encoder_age_us` | 错包 / I²C 错 |
+|---|---|---:|---:|---:|---:|---:|
+| 优化前 | 160 MHz Debug、`1ms×5`、超期即让出 tick | `11000` (5735/5735) | `44000 us` / `22.73 Hz` | `84..88` | `1167..1218` | `0 / 0` |
+| 中间验证 | 240 MHz `-O2`、`1ms×5`、单拍容错 | `5461` (35/36), `6543` (1/36) | `24000 us` / `41.66 Hz` | `96..97` | `976..1056` | `0 / 0` |
+| 最终锁定 | 240 MHz `-O2`、`3×1ms+1×2ms=5ms`、50Hz 抽检落在 2ms 慢拍 | **`5000` (41/41)** | **`20000 us` / `50.00 Hz`** (400/401) | **`69..73`** | **`1156..1226`** | **`0 / 0`** |
+
+- 待加固观察：在连续复位烧录后首次冷/热启动期间曾捕获 1 次 `imu_endpoint_init=false`、`imu_chip_init=false`、`imu_failures=1`（再次干净复位后恢复 `imu_chip_init=true`、`imu_failures=0`），后续建议在 `Bmi160::initialize()` 或启动阶段补充有界重试与 I²C0 总线恢复检查。
+- 最终三套 ESP32 固件构建（240 MHz + `CONFIG_COMPILER_OPTIMIZATION_PERF=y`）：`build-esp32`: `0x3b5e0`（243,168 B），`build-v4-pid`: `0x3b5e0`（243,168 B），`build-v4-lqr`: `0x3b590`（243,088 B），最小 1 MiB 应用分区剩余 77%；主机 CTest **71/71**、`tools/format.py --check` 与 `git diff --check` 通过。
+- 仍未验证范围：实物车体/IMU 轴向与左右轮正反转方向核对、12V 供电与电机极对数/Kt 标定、真实电流环 FOC 耗时与门控掉电波形、实车自平衡控制。

@@ -1,7 +1,7 @@
 # 二轮平衡车软件设计
 
-更新：2026-12-28。目标硬件仅 DengFOC V4、BMI160、双 AS5600、2208直驱电机。
-当前：硬件只读诊断、CPU1双速率单线程调度（1kHz快环/200Hz慢环）、IMU坐标/静止零偏预处理、编码器多圈展开与轮速追踪、互补姿态滤波、待机态Request在线调参、紧凑二进制遥测协议（COBS+CRC16-CCITT）、板级单向锁存输出许可（V4OutputPermit）与非阻塞双轴FOC适配骨架（FocMotorAdapter＋V4SimpleFocStage）；生产应用默认仍挂载NullMotors禁用真实电机输出，尚无实车平衡验证。
+更新：2026-12-29。目标硬件仅 DengFOC V4、BMI160、双 AS5600、2208直驱电机。
+当前：硬件只读诊断已在真实 ESP32-D0WD-V3（8 MB Flash，USB 供电、未接 12V）上验证通过，CPU1 双速率单线程调度经实板优化为 `3×1ms + 1×2ms = 5ms`（800Hz 均值快环 / 精确 200Hz 慢环 / 精确 50Hz COBS 遥测），已包含 IMU 坐标/静止零偏预处理、编码器多圈展开与轮速追踪、互补姿态滤波、待机态 Request 在线调参、紧凑二进制遥测协议（COBS+CRC16-CCITT）、板级单向锁存输出许可（V4OutputPermit）与非阻塞双轴 FOC 适配骨架（FocMotorAdapter＋V4SimpleFocStage）；生产应用默认仍挂载 NullMotors 禁用真实电机输出，尚无实车轴向标定与平衡验证。
 本文件维护当前设计；完成情况以 `docs/implementation-status.md` 为准。历史方案见Git与discussion。
 
 ## 1. 结构：四个组件
@@ -31,7 +31,7 @@ main只调用start_app。小职责以文件分开，不再各建只有一两个�
 | foc_motor_adapter.hpp / FocHardwareStage | 纯C++双轴3PWM/电流环硬件级接口与非阻塞1kHz校准/力矩协调 | robot_drivers/V4SimpleFocStage封装esp_simplefoc＋零I²C CachedEncoderSensor |
 | wheel_tracker.hpp / WheelTracker | 单圈[0,2pi)多圈展开、零速可归零轮速滤波、漏采/跳变拒绝、双轮年龄与时间差校验 | core纯C++实现，单次读取喂给诊断/控制/未来FOC |
 | imu_conditioner.hpp / ImuConditioner | 右手正交轴映射（det=+1）、静止陀螺零偏采集与晃动重采、机械平衡零点偏置 | core纯C++实现，固件ImuMountConfig待实车确认 |
-| loop_cadence.hpp / LoopCadence | 单所有者快/慢环分频节拍与真实dt核算 | 1kHz快环+200Hz慢环，跨回退时钟自动重置 |
+| loop_cadence.hpp / LoopCadence | 单所有者快/慢环分频节拍与真实dt核算 | 实板3×1ms+1×2ms=5ms预算（800Hz均值快环+200Hz慢环），跨回退时钟自动重置 |
 | telemetry_protocol.hpp / TelemetryDecoder | 小端定长二进制帧、CRC16-CCITT、COBS定界、有效位掩码与重启/丢包链路跟踪 | FastState(88B@50Hz)＋SystemHealth(48B@5Hz)＋应答/通知，固件与SITL共用 |
 
 不处处增加virtual：StateEstimator为一个具体状态组合器，板级为明确V4Board。
@@ -55,8 +55,8 @@ RobotState必须是校准后车体坐标；位移m、速度m/s、俯仰rad及角
 Bmi160仅通过借用的单设备RegisterIO访问I²C0/0x69。初始化检查chip ID、复位、PMU，显式设置并回读
 ±2g、±1000°/s、200Hz和正常带宽；无自动零偏校准。read检查data-ready并读取数据块。
 未就绪保留原成功时间；读错立即invalid并累计错误；初始化失败保持不可用。无无限重试。
-AS5600各在总线0/1的0x36，启动及恢复后必检0x0B磁场状态，1kHz稳定运行期按错峰周期抽检0x0B并每拍读取0x0C双字节原始角度（避开200Hz BMI160同拍总线峰值），任何读取或磁场异常立即强制下一拍重检状态。
-同一颗AS5600每1ms仅通过RegisterIO读取一次，经WheelTracker完成多圈展开与一阶低通测速（停轮零增量正常衰减归零，避免上游SimpleFOC Sensor零速冻结缺陷），同时通过set_encoders供MotorIO复用，绝不二次建i2c_bus重复读取。
+AS5600各在总线0/1的0x36，启动及恢复后必检0x0B磁场状态，稳定运行期按错峰50Hz周期（每16个快/慢拍、相位2与10，落在2ms慢环拍上）抽检0x0B并每拍读取0x0C双字节原始角度，任何读取或磁场异常立即强制下一拍重检状态。
+同一颗AS5600每拍仅通过RegisterIO读取一次，经WheelTracker完成多圈展开与一阶低通测速（停轮零增量正常衰减归零，避免上游SimpleFOC Sensor零速冻结缺陷），同时通过set_encoders供MotorIO复用，绝不二次建i2c_bus重复读取。
 
 ComplementaryFilter首次有效样本以重力倾角初始化；后续用样本时间差计算dt与alpha=tau/(tau+dt)。
 重复时间戳不积分；时间倒退、过大间隔、非有限输入、零重力向量与无效配置返回invalid，随后健康样本重建状态。
@@ -108,10 +108,10 @@ UART0目前唯一实现，115200/8N1。RX和TX分离，TX唯一普通运行期�
 正常请求有界入队、预留最终回复额度；TX优先排空`emergency_reply`与`replies`再发遥测。CPU1投递高频`FastState`使用有界非阻塞队列（满队立即丢弃并累加`telemetry_dropped`写入`SystemHealth`，绝不阻塞控制循环）；未标定或未测物理量（如`NullMotors`电流、未接母线电压、未标定车体坐标）通过显式`flags`位保持0，绝不伪装成有效0值。
 `TelemetryLinkTracker`按`boot_session`、各主题独立回绕`uint16`序号与设备单调微秒时间戳识别丢包、拒绝乱序/重复并在MCU重启时自动切分新时间段。传输故障/断线不保证远端收到结果，客户端按id/超时处理。
 
-UART RX/TX固定在CPU0，唯一控制所有者任务robot_app固定在CPU1，按1ms基准周期（1kHz快环+5分频200Hz慢环）运行。
-每1ms快环检查急停锁存、单次读取双AS5600、更新WheelTracker并服务MotorIO；每5ms慢环在同一线程串行读取I²C0上的BMI160、运行滤波/状态组合/请求处理与Runtime::tick，无需跨任务I²C锁。
+UART RX/TX固定在CPU0，唯一控制所有者任务robot_app固定在CPU1，默认240MHz与`-O2`（`CONFIG_COMPILER_OPTIMIZATION_PERF`）编译，按`3×1ms + 1×2ms = 5ms`确定性分片预算（4分频、800Hz均值快环与精确200Hz慢环）运行。
+每拍快环检查急停锁存、单次读取双AS5600、更新WheelTracker并服务MotorIO；每5ms的2ms慢环拍在同一线程串行读取I²C0上的BMI160、运行滤波/状态组合/请求处理与Runtime::tick，无需跨任务I²C锁（实板测得400kHz I²C双AS5600+BMI160慢环拍耗时约1.2ms，给2ms预算留足余量，避免旧1ms×5拍方案因单拍超期回退到11ms/90.9Hz）。
 ROBOT_V4_READONLY_DIAGNOSTICS只控制约1Hz输出，不是硬件/模拟切换，默认y；旧sdkconfig保留旧值，需menuconfig核对。成功时间与100ms显示年龄不代表实物安全阈值。
-I²C每事务设置5ms超时无重试；轮询超期主动让出tick、重排程，避免追赶挤占系统。FOC真实电流环单步耗时仍待实机测量。
+I²C每事务设置5ms超时无重试；允许孤立单tick超期由下一拍吸收尾差以锁住200Hz，连续或跨多tick超期立即让出1 tick并重排程，避免追赶挤占系统。FOC真实电流环单步耗时仍待实机测量。
 
 运行监督每轮接收到无效RobotState、motors_ready=false。status显示不可用状态，不再显示合成健康姿态；arm拒绝。
 未来手柄/蓝牙/Wi-Fi只能复用Request边界，不在本轮实现；BTstack共存、授权和负载测试另行开展。
