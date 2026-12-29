@@ -214,3 +214,12 @@ idf.py -B build-esp32 build
 - 实板烧录后验证（`build-v4-pid` `--app-only`，抓包 `32,309 B` / `366` 包，零 CRC/零丢包/零 I²C 错）：`first_sys_bias_cal=false` → **`last_sys_bias_cal=true`（`imu_bias_calibrated=true`、`body_calibrated=true`）**；去零偏后静止体轴陀螺仪 `(+0.00041, -0.00176, -0.00163) rad/s`，直立 `accel = (+0.0401, -0.0144, +9.4403) m/s²`、`roll = -0.0056 rad`、`pitch = -0.0082 rad`；`slow_dt_us = 5000`（34/34），`FastState = 20000 us` / **`50.00 Hz`**（322/330），`imu_age_us = 126..163 us`，`encoder_age_us = 1190..1323 us`，`m0/m1_magnet_status = 0x27`，`telemetry_dropped = 0`。`vehicle_state_valid=false`、`motor_current_valid=false`、`bus_voltage_valid=false` 保持诚实未启用。
 - 三套 240 MHz `-O2` 固件构建大小：`build-esp32` / `build-v4-pid`: `0x3b590`（243,088 B），`build-v4-lqr`: `0x3b550`（243,024 B）；主机 CTest **71/71**、`tools/format.py --check`、`git diff --check` 通过。
 - 仍未验证范围：实际轮胎外径（`GeometryConfig` 仍 `configured=false`）、12V 供电与电机极对数/Kt 标定、真实 FOC 电流环耗时与门控掉电波形、PID/LQR 实车自平衡。
+
+
+## 标称 65.5 mm 轮径启用 `StateEstimator` 与 I²C 读后时间戳修复（2026-12-29；当前验证）
+
+- 整车规格与几何参数：按用户提供的整车规格（`12 V`、`170×65.5×88 mm`、`392 g`、标称轮径 `65.5 mm`），在 `app.cpp` 启用 `GeometryConfig v4_geometry{true, 0.03275f}`。
+- 实板捕获并修复的时间戳 Bug：首次启用后实板抓包发现 `vehicle_state_valid=false`，定位到 `application_task()` 在 `service_fast()` 读取双 AS5600 **之前**采样 `now`，导致 `m0/m1.captured_us > now` 恒触发 `WheelTracker::feedback()` 的未来时间戳拒绝；修复为 `motors_.service(now_us())` 及 `tick_slow()` 在 `bmi160_.read()` 之后采样 `eval_now = now_us()` 统一驱动 IMU 新鲜度、`motors_.feedback()`、`wheels_.feedback()` 与 `step_motor_lifecycle()`。
+- 修复后实板验证（`build-v4-pid` `--app-only`，抓包 `30,114 B` / `324` 包，零 CRC/零丢包/零 I²C 错）：`first_vehicle_state_valid=false` → **`last_vehicle_state_valid=true`**，`imu_bias_calibrated=true`，`body_calibrated=true`，`position_m=0.0`，`speed_mps=0.0`，`roll=-0.00952 rad`，`pitch=-0.00992 rad`，`gyro=(+0.00125, +0.00051, +0.00099) rad/s`；`slow_dt_us=5000`（29/30，1×`5003`），`FastState=20000 us` / **`50.00 Hz`**，`m0/m1_magnet_status=0x27`，`telemetry_dropped=0`；`control_enabled=false`、`motor_current_valid=false`、`bus_voltage_valid=false` 保持诚实禁用。
+- 三套 240 MHz `-O2` 固件构建大小：`build-esp32` / `build-v4-pid`: `0x3b5c0`（243,136 B），`build-v4-lqr`: `0x3b560`（243,040 B）；主机 CTest **71/71**、`tools/format.py --check`、`git diff --check` 通过。
+- 仍未验证范围：桌面实推复核滚动半径精度、12V 供电与电机极对数/Kt/电零点标定、真实 FOC 电流环耗时与门控掉电波形、PID/LQR 实车自平衡。

@@ -53,6 +53,8 @@ constexpr ImuBiasConfig default_imu_bias_config{200, 0.15f, 8.5f, 11.0f, 0.08f};
 // BMI160 is rotated 180 deg around +Z (det = +1); M0 is left (-1), M1 is right (+1).
 constexpr ImuMountConfig v4_imu_mount{true, {0, 1, 2}, {-1, -1, 1}};
 constexpr WheelMountConfig v4_wheel_mount{true, 0, 1, -1, 1, 25000, 5000};
+// Nominal 65.5mm wheel outer diameter from vehicle spec (170x65.5x88mm, 392g, 12V).
+constexpr GeometryConfig v4_geometry{true, 0.03275f};
 // Diagnostic 1kHz encoder tracking parameters, not physical vehicle tuning constants.
 constexpr AxisTrackerConfig diagnostic_axis_config{0.015f, 0.05f, 2.0f};
 constexpr TimeUs display_max_age_us = 100000; // Display only, not vehicle safety.
@@ -97,7 +99,7 @@ public:
           m1_(m1_io_, encoder_status_interval, m1_status_phase),
           imu_conditioner_(v4_imu_mount, default_imu_bias_config),
           diagnostic_filter_(diagnostic_filter_config), vehicle_filter_(diagnostic_filter_config),
-          wheels_(diagnostic_axis_config, v4_wheel_mount), estimator_(GeometryConfig{})
+          wheels_(diagnostic_axis_config, v4_wheel_mount), estimator_(v4_geometry)
     {
     }
 
@@ -144,27 +146,30 @@ public:
         diagnostics_.encoders[1] = {m1.angle_rad, tracked1.speed_radps, m1.magnet_status,
                                     m1_.health()};
         motors_.set_encoders(m0, m1);
-        motors_.service(now);
+        motors_.service(now_us());
     }
 
-    void tick_slow(float dt_s, TimeUs now, std::uint32_t permit_generation, bool emergency_latched)
+    void tick_slow(float dt_s, std::uint32_t permit_generation, bool emergency_latched)
     {
         // BMI160 shares I2C0 with M0 AS5600 and runs serially on this same CPU1 task.
         diagnostics_.imu = bmi160_.read();
         diagnostics_.imu_initialized = bmi160_.initialized();
         diagnostics_.imu_health = bmi160_.health();
+        // Sample evaluation time AFTER all I2C reads so captured_us <= eval_now holds strictly.
+        const TimeUs eval_now = now_us();
         auto filter_sample = diagnostics_.imu;
-        filter_sample.valid = diagnostics_.imu_health.valid(now_us(), display_max_age_us);
+        filter_sample.valid = diagnostics_.imu_health.valid(eval_now, display_max_age_us);
         diagnostics_.attitude = diagnostic_filter_.update(filter_sample);
-        // ImuMountConfig and WheelMountConfig are verified on hardware; GeometryConfig
-        // remains configured=false until physical tire rolling radius is measured.
+        // ImuMountConfig, WheelMountConfig and GeometryConfig (nominal 65.5mm diameter)
+        // are enabled for live RobotState estimation; NullMotors and unconfigured
+        // PID/LQR gains and safety limits keep arm disabled.
         const auto body_imu = imu_conditioner_.update(filter_sample);
         const auto body_attitude =
             apply_pitch_offset(vehicle_filter_.update(body_imu), runtime_.pitch_offset_rad());
-        const auto motor_fb = motors_.feedback(now);
-        const auto wheel_fb = wheels_.feedback(now, motor_fb.left_iq_a, motor_fb.right_iq_a);
+        const auto motor_fb = motors_.feedback(eval_now);
+        const auto wheel_fb = wheels_.feedback(eval_now, motor_fb.left_iq_a, motor_fb.right_iq_a);
         const auto vehicle_state = estimator_.update(body_attitude, wheel_fb);
-        latest_motor_cmd_ = step_motor_lifecycle(runtime_, motors_, vehicle_state, dt_s, now,
+        latest_motor_cmd_ = step_motor_lifecycle(runtime_, motors_, vehicle_state, dt_s, eval_now,
                                                  permit_generation, emergency_latched);
         latest_body_imu_ = body_imu;
         latest_body_attitude_ = body_attitude;
@@ -393,8 +398,7 @@ void application_task(void *)
                     std::abort();
                 }
             }
-            app.tick_slow(slice.slow_dt_s, now, emergency_stop.generation(),
-                          emergency_stop.latched());
+            app.tick_slow(slice.slow_dt_s, emergency_stop.generation(), emergency_stop.latched());
             const auto tel_mode = runtime.telemetry_mode();
             if (tel_mode == TelemetryMode::Text)
             {
