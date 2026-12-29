@@ -10,6 +10,7 @@ import math
 import os
 import pty
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import tempfile
@@ -349,6 +350,97 @@ class PcTelemetryTests(unittest.TestCase):
                 os.close(master_fd)
                 os.close(slave_fd)
 
+            self.assertEqual(rec_path.read_bytes(), tx_wire)
+
+    def test_05_pyserial_socket_url_bridge(self) -> None:
+        from pc.telemetry_codec import (
+            FastFlags,
+            FastTelemetryFrame,
+            Mode,
+            SystemTelemetryFrame,
+            encode_fast_telemetry,
+            encode_system_telemetry,
+        )
+        from pc.workbench import LiveSerialBridge
+
+        tx_wire = (
+            encode_fast_telemetry(
+                FastTelemetryFrame(
+                    boot_session=0xA5,
+                    sequence=0,
+                    timestamp_us=80000,
+                    flags=int(FastFlags.IMU_VALID | FastFlags.ATTITUDE_VALID),
+                    pitch_rad=-0.15,
+                )
+            )
+            + encode_system_telemetry(
+                SystemTelemetryFrame(
+                    boot_session=0xA5,
+                    sequence=0,
+                    timestamp_us=80000,
+                    mode=Mode.STANDBY,
+                )
+            )
+        )
+
+        srv_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv_sock.bind(("127.0.0.1", 0))
+        srv_sock.listen(1)
+        srv_sock.settimeout(3.0)
+        tcp_port = srv_sock.getsockname()[1]
+        received_cmd = bytearray()
+        server_error: list[BaseException] = []
+
+        def fake_rfc_peer() -> None:
+            try:
+                conn, _ = srv_sock.accept()
+                conn.settimeout(3.0)
+                try:
+                    while b"\n" not in received_cmd and len(received_cmd) < 64:
+                        chunk = conn.recv(64)
+                        if not chunk:
+                            break
+                        received_cmd.extend(chunk)
+                    conn.sendall(tx_wire)
+                    # Keep socket open briefly so bridge reads before EOF reset.
+                    time.sleep(0.3)
+                finally:
+                    conn.close()
+            except BaseException as exc:
+                server_error.append(exc)
+            finally:
+                srv_sock.close()
+
+        peer_thread = threading.Thread(target=fake_rfc_peer, daemon=True)
+        peer_thread.start()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rec_path = Path(tmp) / "socket_capture.cobs"
+            bridge = LiveSerialBridge(
+                port=f"socket://127.0.0.1:{tcp_port}",
+                baudrate=115200,
+                record_path=rec_path,
+                auto_binary_on_open=True,
+            )
+            bridge.start()
+            try:
+                deadline = time.monotonic() + 2.0
+                snap = bridge.snapshot()
+                while snap["stats"]["packets_ok"] < 2 and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                    snap = bridge.snapshot()
+            finally:
+                bridge.stop()
+                peer_thread.join(timeout=2.0)
+
+            self.assertEqual(server_error, [])
+            self.assertEqual(bytes(received_cmd), b"telemetry binary\n")
+            self.assertEqual(snap["stats"]["packets_ok"], 2)
+            self.assertEqual(snap["stats"]["crc_errors"], 0)
+            self.assertEqual(snap["stats"]["framing_errors"], 0)
+            self.assertAlmostEqual(snap["latest_fast"]["pitch_rad"], -0.15, places=4)
+            self.assertEqual(snap["latest_system"]["mode"], "standby")
             self.assertEqual(rec_path.read_bytes(), tx_wire)
 
 

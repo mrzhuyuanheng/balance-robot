@@ -28,6 +28,8 @@ python3 tools/format.py --check
 python3 -m pc.workbench sitl --export-html /tmp/v4_sitl_workbench.html --export-csv /tmp/v4_sitl.csv
 python3 -m pc.workbench replay -i /tmp/v4_sitl_telemetry.cobs --serve --port 8765
 python3 -m pc.workbench live -p /dev/ttyUSB0 --record /tmp/v4_live.cobs --port 8765
+# 远程 Tailscale RFC2217 或 Windows COM 口示例：
+python3 -m pc.workbench live -p rfc2217://100.x.y.z:4000 --host 0.0.0.0 --port 8765
 ```
 
 主机编译真实core和设备寄存器逻辑；IDF设备传输由替身隔离。模拟演示按输入事件推进，不是物理实时仿真。

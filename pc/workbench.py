@@ -8,14 +8,20 @@ import json
 import os
 from pathlib import Path
 import queue
-import select
 import subprocess
 import sys
 import tempfile
-import termios
 import threading
-import tty
 from typing import Any, Dict, List, Optional, Union
+
+try:
+    import select
+    import termios
+    import tty
+except ImportError:
+    select = None  # type: ignore[assignment]
+    termios = None  # type: ignore[assignment]
+    tty = None  # type: ignore[assignment]
 
 from pc.recorder import (
     CobsLogRecorder,
@@ -28,16 +34,125 @@ from pc.recorder import (
 from pc.telemetry_codec import DecodeEvent, TelemetryDecoder, TelemetryLinkTracker
 from pc.ui_template import build_workbench_html
 
-_BAUD_MAP = {
-    9600: termios.B9600,
-    19200: termios.B19200,
-    38400: termios.B38400,
-    57600: termios.B57600,
-    115200: termios.B115200,
-    230400: termios.B230400,
-    460800: getattr(termios, "B460800", termios.B115200),
-    921600: getattr(termios, "B921600", termios.B115200),
-}
+if termios is not None:
+    _BAUD_MAP = {
+        9600: termios.B9600,
+        19200: termios.B19200,
+        38400: termios.B38400,
+        57600: termios.B57600,
+        115200: termios.B115200,
+        230400: termios.B230400,
+        460800: getattr(termios, "B460800", termios.B115200),
+        921600: getattr(termios, "B921600", termios.B115200),
+    }
+else:
+    _BAUD_MAP = {}
+
+
+class _PosixSerialStream:
+    """Zero-dependency raw POSIX termios serial stream (Linux/macOS /dev/tty* and PTYs)."""
+
+    def __init__(self, port: str, baudrate: int) -> None:
+        assert termios is not None and tty is not None and select is not None
+        fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+        try:
+            tty.setraw(fd, when=termios.TCSANOW)
+            attrs = termios.tcgetattr(fd)
+            speed = _BAUD_MAP.get(baudrate, termios.B115200)
+            attrs[0] = 0  # iflag: no IXON/IXOFF/ICRNL so 0x00, 0x0D, 0x11, 0x13 pass untouched!
+            attrs[1] = 0  # oflag: raw output
+            attrs[2] = termios.CS8 | termios.CREAD | termios.CLOCAL
+            attrs[3] = 0  # lflag: non-canonical, no echo, no signals
+            attrs[4] = speed
+            attrs[5] = speed
+            termios.tcsetattr(fd, termios.TCSANOW, attrs)
+        except BaseException:
+            os.close(fd)
+            raise
+        self._fd: Optional[int] = fd
+
+    def read_chunk(self, max_bytes: int = 512) -> bytes:
+        assert select is not None
+        fd = self._fd
+        if fd is None:
+            raise OSError("serial stream closed")
+        ready, _, _ = select.select([fd], [], [], 0.05)
+        if not ready:
+            return b""
+        try:
+            return os.read(fd, max_bytes)
+        except BlockingIOError:
+            return b""
+
+    def write_all(self, payload: bytes) -> bool:
+        fd = self._fd
+        if fd is None:
+            return False
+        written = 0
+        while written < len(payload):
+            n = os.write(fd, payload[written:])
+            if n <= 0:
+                return False
+            written += n
+        return True
+
+    def close(self) -> None:
+        if self._fd is not None:
+            try:
+                os.close(self._fd)
+            except OSError:
+                pass
+            self._fd = None
+
+
+class _PySerialStream:
+    """Cross-platform serial backend supporting Windows COMx, rfc2217://, and socket:// URLs."""
+
+    def __init__(self, port: str, baudrate: int) -> None:
+        import serial
+
+        self._serial_exc = serial.SerialException
+        self._ser = serial.serial_for_url(
+            port,
+            baudrate=baudrate,
+            timeout=0.05,
+            write_timeout=1.0,
+            dsrdtr=False,
+            rtscts=False,
+        )
+
+    def read_chunk(self, max_bytes: int = 512) -> bytes:
+        ser = self._ser
+        if ser is None:
+            raise OSError("serial stream closed")
+        try:
+            waiting = ser.in_waiting
+        except (OSError, self._serial_exc):
+            waiting = 1
+        size = min(max_bytes, max(1, waiting))
+        try:
+            return bytes(ser.read(size))
+        except self._serial_exc as exc:
+            raise OSError(str(exc)) from exc
+
+    def write_all(self, payload: bytes) -> bool:
+        ser = self._ser
+        if ser is None:
+            return False
+        try:
+            written = ser.write(payload)
+            ser.flush()
+            return written is not None and written == len(payload)
+        except (OSError, self._serial_exc):
+            return False
+
+    def close(self) -> None:
+        if self._ser is not None:
+            try:
+                self._ser.close()
+            except (OSError, self._serial_exc):
+                pass
+            self._ser = None
 
 
 def render_standalone_html(session: Dict[str, Any],
@@ -56,11 +171,12 @@ class LiveSerialBridge:
         self.baudrate = baudrate
         self.auto_binary_on_open = auto_binary_on_open
         self.max_fast_history = max_fast_history
-        self._recorder = CobsLogRecorder(record_path) if record_path is not None else None
+        self._record_path = record_path
+        self._recorder: Optional[CobsLogRecorder] = None
         self._decoder = TelemetryDecoder()
         self._tracker = TelemetryLinkTracker()
         self._lock = threading.Lock()
-        self._fd: Optional[int] = None
+        self._stream: Optional[Union[_PosixSerialStream, _PySerialStream]] = None
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._wire_bytes = 0
@@ -70,42 +186,40 @@ class LiveSerialBridge:
         self._notices: List[Dict[str, Any]] = []
         self._subscribers: List["queue.Queue[str]"] = []
 
-    def _open_port(self) -> int:
-        fd = os.open(self.port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
-        tty.setraw(fd, when=termios.TCSANOW)
-        attrs = termios.tcgetattr(fd)
-        speed = _BAUD_MAP.get(self.baudrate, termios.B115200)
-        attrs[0] = 0  # iflag: no IXON/IXOFF/ICRNL so 0x00, 0x0D, 0x11, 0x13 pass untouched!
-        attrs[1] = 0  # oflag: raw output
-        attrs[2] = termios.CS8 | termios.CREAD | termios.CLOCAL
-        attrs[3] = 0  # lflag: non-canonical, no echo, no signals
-        attrs[4] = speed
-        attrs[5] = speed
-        termios.tcsetattr(fd, termios.TCSANOW, attrs)
-        return fd
+    def _open_stream(self) -> Union[_PosixSerialStream, _PySerialStream]:
+        if "://" in self.port or termios is None:
+            return _PySerialStream(self.port, self.baudrate)
+        return _PosixSerialStream(self.port, self.baudrate)
 
     def start(self) -> None:
         if self._thread is not None:
             return
-        self._fd = self._open_port()
-        self._stop_event.clear()
-        self._thread = threading.Thread(target=self._reader_loop, name="v4_serial_rx", daemon=True)
-        self._thread.start()
+        self._stream = self._open_stream()
+        try:
+            if self._record_path is not None:
+                self._recorder = CobsLogRecorder(self._record_path)
+            self._stop_event.clear()
+            self._thread = threading.Thread(
+                target=self._reader_loop, name="v4_serial_rx", daemon=True
+            )
+            self._thread.start()
+        except BaseException:
+            self.stop()
+            raise
         if self.auto_binary_on_open:
             self.send_command("telemetry binary")
 
     def stop(self) -> None:
         self._stop_event.set()
-        if self._thread is not None:
-            self._thread.join(timeout=1.5)
+        stream = self._stream
+        thread = self._thread
+        if thread is not None:
+            thread.join(timeout=1.5)
             self._thread = None
         with self._lock:
-            if self._fd is not None:
-                try:
-                    os.close(self._fd)
-                except OSError:
-                    pass
-                self._fd = None
+            if stream is not None:
+                stream.close()
+            self._stream = None
             if self._recorder is not None:
                 self._recorder.close()
                 self._recorder = None
@@ -116,15 +230,9 @@ class LiveSerialBridge:
             return False
         payload = (clean + "\n").encode("ascii", errors="ignore")
         with self._lock:
-            if self._fd is None:
+            if self._stream is None:
                 return False
-            written = 0
-            while written < len(payload):
-                n = os.write(self._fd, payload[written:])
-                if n <= 0:
-                    return False
-                written += n
-        return True
+            return self._stream.write_all(payload)
 
     def subscribe(self) -> "queue.Queue[str]":
         q: "queue.Queue[str]" = queue.Queue(maxsize=128)
@@ -171,22 +279,16 @@ class LiveSerialBridge:
 
     def _reader_loop(self) -> None:
         while not self._stop_event.is_set():
-            fd = self._fd
-            if fd is None:
+            stream = self._stream
+            if stream is None:
                 break
             try:
-                ready, _, _ = select.select([fd], [], [], 0.05)
+                chunk = stream.read_chunk(512)
             except (OSError, ValueError):
-                break
-            if not ready:
-                continue
-            try:
-                chunk = os.read(fd, 512)
-            except BlockingIOError:
-                continue
-            except OSError:
                 with self._lock:
                     self._decoder.reset()
+                if self._stop_event.is_set():
+                    break
                 continue
             if not chunk:
                 continue
@@ -372,7 +474,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_sitl.add_argument("--port", type=int, default=8765)
 
     p_live = sub.add_parser("live", help="连接真实 ESP32 串口，实时三维显示、录制 .cobs 并下发行命令")
-    p_live.add_argument("--serial-port", "-p", required=True, help="串口设备，如 /dev/ttyUSB0")
+    p_live.add_argument(
+        "--serial-port",
+        "-p",
+        required=True,
+        help="串口设备或网络 URL，如 /dev/ttyUSB0、COM3、rfc2217://100.x.y.z:4000",
+    )
     p_live.add_argument("--baud", type=int, default=115200)
     p_live.add_argument("--record", help="同步录制原始 .cobs 文件路径")
     p_live.add_argument("--no-auto-binary", action="store_true", help="打开串口时不自动发送 telemetry binary")
