@@ -280,3 +280,19 @@ idf.py -B build-esp32 build
   - **延迟裕量**：`imu_age_us` 中位数从 `380 us` 降至 **`86 us`**；`enc_age_us` 中位数从 `1,330 us` 降至 **`1,041 us`**。
   - **母线电压与安全状态**：`bus_voltage_valid=true`（`111/111`），12V 关断下读得 `4.790..4.888 V`（最近 `4.871 V`，USB-C 5V 经肖特基反灌）；`m0/m1_magnet_status=0x27`，`imu/m0/m1_failures=0`，`body_calibrated=true`，`vehicle_state_valid=true`；`status` 返回 `foc_stat cal=idle m0_off=1.657,1.658 m1_off=1.665,1.665 fail=0`；`arm` 被拒绝 `not_ready`（`output_enabled=false`）。
 - 尚未验证：12V 机械开关打开后的实时 3S 电池电压、`calibrate` 后 `5000 us / 50.00 Hz` 锁相验证、架空超低电流闭环 `Iq` 力矩极性与耗时、门控掉电波形、`Kt` 与平衡控制。
+
+
+## 12V 实板双轴校准锁相与 10.6s 零目标闭环 `foc_current` 实测（2026-12-29；当前验证）
+
+- **Stage A：3S 实时母线电压与校准后 `50.00 Hz` 锁相**：
+  - 打开 3S 电池开关后，`GPIO13 / ADC2_CH4` 读数由 USB 反灌 `4.871 V` 稳定跳升至 **`11.832 V`**（对齐脉冲期间最低 `11.790 V`，`bus_voltage_valid=true`）。
+  - 执行 `calibrate`（`3.0 V`、`0.3 A` 限幅）一次通过，与首轮电零点逐位一致：
+    - `foc_m0 dir=1 zero=1.0692 align=1 pin=39,36 g=2.0,2.0 off=1.657,1.658`
+    - `foc_m1 dir=1 zero=4.4163 align=1 pin=35,34 g=2.0,2.0 off=1.665,1.665`
+  - `flags=0xFF`（全部 8 项 `SystemHealth` 标志为真），`resync_status_phase()` 彻底消除此前 `6 ms` 错相：校准后 **`238/238` 帧 `FastState` 精确 `20,000 us`（`50.00 Hz`）**，**`23/23` 帧 `SystemHealth` 精确 `200,000 us`（`5.00 Hz`）**，`imu_age_us=95 us`，`enc_age_us=1048..1049 us`，`slow_dt_us=5005..5006 us`。
+- **Stage B：`0.000 A` 零目标闭环 `foc_current`（RAM 参数：`max_tilt=0.5, torque_limit=0.005, max_pitch=0.2, 所有 PID 增益=0`）**：
+  - 经 Tailscale `DERP(lax)` 连续采集 **`10.649 s`**（`356` 帧 `FastState`、`36` 帧 `SystemHealth`），无故障触发，随后两次 `disarm` 干净退回 `standby`（`control_enabled=false`，`motor_current_valid=false`，`slow_dt_us` 恢复 `4994 us`）。
+  - **闭环电流与静止性**：`motor_current_valid=356/356`，`left_iq_a = -0.0134 ± 0.0183 A`（`[-0.0510, +0.0260]`），`right_iq_a = +0.0001 ± 0.0067 A`（`[-0.0150, +0.0170]`）；`m0_speed = [-0.094, +0.094] rad/s`，`m1_speed = [-0.093, +0.091] rad/s`（仅 1-LSB 静止量化）；`bus_voltage_v = 11.824..11.832 V`。
+  - **EMI 与链路健康**：20 kHz SVPWM 闭环运行下 **`m0/m1_magnet_status={0x27}`、`imu/m0/m1_failures=0`、`crc_errors=0`、`dropped_packets=0`、`telemetry_dropped=0`**（累计 `16,143` 包）。
+  - **关键实时负载实测（优化依据）**：双轴 `loopFOC()` + `4×ADC1` 在 `1 ms` 快拍上叠加双 AS5600 I²C 读取使单拍超出 `1 ms`：`active slow_dt_us` 集中于 **`7,004 us`**（25/36，范围 `6,396..8,000 us`，约 `133..143 Hz`），`FastState` 中位数 **`30,000 us`**（`33.33 Hz`，范围 `28,976..31,624 us`），`imu_age_us` 中位数 **`374 us`**（待机 `95 us`），`enc_age_us` 中位数 **`1,878 us`**（待机 `1,049 us`）。后续应在接非零力矩/平衡前把快拍预算调整至匹配实测耗时（如 `2 ms` 快拍或 `1 kHz` 双轴错峰/异步 I²C）以消除闭环超期。
+- 尚未验证：非零闭环 `Iq` 力矩极性（前倾车轮正转验证）、`Fault::Tilt` 实车断电保护、门控掉电波形、实际 `Kt` 参数辨识与 PID/LQR 平衡控制。
