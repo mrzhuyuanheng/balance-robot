@@ -103,6 +103,149 @@ ScenarioRun run_tilt_cutoff()
     return {"tilt_cutoff", "安全保护: 强外力击倒触发 Fault::Tilt 自动切输出", sitl.frames(), {}};
 }
 
+struct StudyMetrics
+{
+    bool survived = false;
+    Mode final_mode = Mode::Boot;
+    Fault final_fault = Fault::None;
+    float peak_pitch_deg = 0;
+    float settle_pitch_deg = 0;
+    float peak_torque_mnm = 0;
+    float peak_wheel_radps = 0;
+    float final_v_mps = 0;
+};
+
+StudyMetrics evaluate_case(StrategyKind kind, const PlantParams &params, float torque_limit_nm,
+                           float max_tilt_rad, float pitch_offset_rad,
+                           const std::array<float, 4> &lqr_k, bool with_disturbance)
+{
+    SitlHarness sitl(kind, params);
+    sitl.plant().reset(0.10472, true); // +6 deg release lean
+    sitl.send_command("calibrate");
+    sitl.advance_ms(850, 0, false);
+
+    char cmd[64];
+    std::snprintf(cmd, sizeof(cmd), "set torque_limit %.4f", static_cast<double>(torque_limit_nm));
+    sitl.send_command(cmd);
+    std::snprintf(cmd, sizeof(cmd), "set max_tilt %.4f", static_cast<double>(max_tilt_rad));
+    sitl.send_command(cmd);
+    std::snprintf(cmd, sizeof(cmd), "set pitch_offset %.4f", static_cast<double>(pitch_offset_rad));
+    sitl.send_command(cmd);
+    sitl.send_command("set yaw_kp 0.025");
+
+    if (kind == StrategyKind::Pid)
+    {
+        for (const char *c : {"set max_pitch 0.20", "set max_i_pitch 0.08", "set pitch_kp 0.42",
+                              "set pitch_kd 0.038", "set speed_kp 0.14", "set speed_ki 0.04"})
+        {
+            sitl.send_command(c);
+        }
+    }
+    else
+    {
+        for (unsigned i = 0; i < 4; ++i)
+        {
+            std::snprintf(cmd, sizeof(cmd), "set lqr_k%u %.6f", i, static_cast<double>(lqr_k[i]));
+            sitl.send_command(cmd);
+        }
+    }
+
+    sitl.plant().release_hold();
+    sitl.send_command("arm");
+    sitl.advance_ms(2000, 0, true);
+    if (with_disturbance)
+    {
+        sitl.advance_ms(60, 0.035, true);
+        sitl.advance_ms(3940, 0, true);
+    }
+    else
+    {
+        sitl.advance_ms(3000, 0, true);
+    }
+
+    StudyMetrics m;
+    const auto snap = sitl.snapshot();
+    m.final_mode = snap.mode;
+    m.final_fault = snap.fault;
+    m.survived = (snap.mode == Mode::Balancing && snap.fault == Fault::None);
+    m.final_v_mps = static_cast<float>(sitl.plant().state().v_mps);
+    constexpr float kRadToDeg = 180.0f / 3.14159265358979323846f;
+    for (const auto &f : sitl.frames())
+    {
+        m.peak_pitch_deg = std::max(m.peak_pitch_deg, std::fabs(f.true_pitch_rad) * kRadToDeg);
+        const float tq = std::max(std::fabs(f.left_torque_nm), std::fabs(f.right_torque_nm));
+        m.peak_torque_mnm = std::max(m.peak_torque_mnm, tq * 1000.0f);
+        const float ws = std::max(std::fabs(f.left_speed_radps), std::fabs(f.right_speed_radps));
+        m.peak_wheel_radps = std::max(m.peak_wheel_radps, ws);
+    }
+    m.settle_pitch_deg = std::fabs(static_cast<float>(sitl.plant().state().pitch_rad)) * kRadToDeg;
+    return m;
+}
+
+void run_floor_study()
+{
+    PlantParams base;
+    base.body_mass_kg = 0.300f;
+    base.wheel_mass_kg = 0.046f;
+    base.wheel_radius_m = 0.03275f;
+    base.torque_constant_nm_per_a = 0.045f; // Stage 3A Ke order-of-magnitude proxy.
+    base.motor_max_torque_nm = 0.050f;      // ~1.0A current limit cap.
+
+    PlantParams nom = base;
+    nom.com_height_m = 0.032f;
+    const auto lqr_k = design_discrete_lqr(nom, 0.005f);
+
+    std::printf("V4 Floor Robustness Study (392g, r=32.75mm, Kt=0.045, max_tq=50mN*m, +6deg "
+                "release + 60ms*35mN*m push)\n");
+    std::printf("Starter PID: torque_limit=0.045, max_tilt=0.45, max_pitch=0.20, max_i=0.08, "
+                "pitch_kp=0.42, pitch_kd=0.038, speed_kp=0.14, speed_ki=0.04, yaw_kp=0.025\n");
+    std::printf("Nominal LQR @ com=0.032m (torque_limit=0.050, max_tilt=0.45): "
+                "[%.4f, %.4f, %.4f, %.4f]\n\n",
+                static_cast<double>(lqr_k[0]), static_cast<double>(lqr_k[1]),
+                static_cast<double>(lqr_k[2]), static_cast<double>(lqr_k[3]));
+
+    const float coms[] = {0.022f, 0.032f, 0.042f};
+    const float taus[] = {0.005f, 0.015f, 0.025f, 0.035f};
+
+    auto print_row =
+        [](const char *ctrl, float com_m, float tau_s, float off_rad, const StudyMetrics &m)
+    {
+        std::printf("  %-3s com=%.3f tau=%.3f off=%+.3f | %-4s %-5s | pkP=%5.2f° endP=%5.2f° "
+                    "pkT=%5.1fmNm pkW=%5.1frad/s endV=%+.3fm/s\n",
+                    ctrl, static_cast<double>(com_m), static_cast<double>(tau_s),
+                    static_cast<double>(off_rad), m.survived ? "PASS" : "FAIL",
+                    fault_name(m.final_fault), static_cast<double>(m.peak_pitch_deg),
+                    static_cast<double>(m.settle_pitch_deg), static_cast<double>(m.peak_torque_mnm),
+                    static_cast<double>(m.peak_wheel_radps), static_cast<double>(m.final_v_mps));
+    };
+
+    for (const float com_m : coms)
+    {
+        for (const float tau_s : taus)
+        {
+            PlantParams p = base;
+            p.com_height_m = com_m;
+            p.motor_tau_s = tau_s;
+            print_row("PID", com_m, tau_s, 0.0f,
+                      evaluate_case(StrategyKind::Pid, p, 0.045f, 0.45f, 0.0f, lqr_k, true));
+            print_row("LQR", com_m, tau_s, 0.0f,
+                      evaluate_case(StrategyKind::Lqr, p, 0.050f, 0.45f, 0.0f, lqr_k, true));
+        }
+    }
+
+    std::printf("\nPitch-offset error check @ com=0.032m, tau=0.015s (±0.025 rad ≈ ±1.4°):\n");
+    PlantParams off_p = base;
+    off_p.com_height_m = 0.032f;
+    off_p.motor_tau_s = 0.015f;
+    for (const float off : {-0.025f, +0.025f})
+    {
+        print_row("PID", 0.032f, 0.015f, off,
+                  evaluate_case(StrategyKind::Pid, off_p, 0.045f, 0.45f, off, lqr_k, false));
+        print_row("LQR", 0.032f, 0.015f, off,
+                  evaluate_case(StrategyKind::Lqr, off_p, 0.050f, 0.45f, off, lqr_k, false));
+    }
+}
+
 bool write_json(const char *path, const std::vector<ScenarioRun> &runs,
                 const std::array<float, 4> &lqr_k)
 {
@@ -156,6 +299,12 @@ bool write_json(const char *path, const std::vector<ScenarioRun> &runs,
 
 int main(int argc, char **argv)
 {
+    if (argc == 2 && std::strcmp(argv[1], "--study") == 0)
+    {
+        run_floor_study();
+        return 0;
+    }
+
     const PlantParams params{};
     const auto lqr_k = design_discrete_lqr(params, 0.005f);
     const std::vector<ScenarioRun> runs = {run_pid_disturbance(), run_lqr_origin(),

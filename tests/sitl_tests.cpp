@@ -146,6 +146,77 @@ void tilt_cutoff()
     CHECK(std::fabs(sitl.plant().state().applied_right_nm) < 1e-4);
 }
 
+void floor_robustness_envelope()
+{
+    PlantParams base;
+    base.body_mass_kg = 0.300f;
+    base.wheel_mass_kg = 0.046f;
+    base.wheel_radius_m = 0.03275f;
+    base.torque_constant_nm_per_a = 0.045f;
+    base.motor_max_torque_nm = 0.050f;
+
+    PlantParams nom = base;
+    nom.com_height_m = 0.032f;
+    const auto lqr_k = design_discrete_lqr(nom, 0.005f);
+
+    for (const float com_m : {0.022f, 0.032f, 0.042f})
+    {
+        for (const float tau_s : {0.005f, 0.015f, 0.025f})
+        {
+            PlantParams p = base;
+            p.com_height_m = com_m;
+            p.motor_tau_s = tau_s;
+
+            // Starter PID
+            {
+                SitlHarness sitl(StrategyKind::Pid, p);
+                sitl.plant().reset(0.10472, true);
+                bringup_stationary_and_calibrate(sitl);
+                for (const char *cmd :
+                     {"set torque_limit 0.050", "set max_tilt 0.45", "set max_pitch 0.20",
+                      "set max_i_pitch 0.08", "set pitch_kp 0.42", "set pitch_kd 0.038",
+                      "set speed_kp 0.14", "set speed_ki 0.04", "set yaw_kp 0.025"})
+                {
+                    CHECK(sitl.send_command(cmd).code == ResultCode::Applied);
+                }
+                sitl.plant().release_hold();
+                CHECK(sitl.send_command("arm").code == ResultCode::Applied);
+                sitl.advance_ms(2000);
+                sitl.advance_ms(60, 0.035);
+                sitl.advance_ms(3940);
+                CHECK(sitl.snapshot().mode == Mode::Balancing);
+                CHECK(sitl.snapshot().fault == Fault::None);
+                CHECK(std::fabs(sitl.plant().state().pitch_rad) < 0.04);
+            }
+
+            // Nominal LQR evaluated across mismatched COM height and motor lag.
+            {
+                SitlHarness sitl(StrategyKind::Lqr, p);
+                sitl.plant().reset(0.10472, true);
+                bringup_stationary_and_calibrate(sitl);
+                CHECK(sitl.send_command("set torque_limit 0.050").code == ResultCode::Applied);
+                CHECK(sitl.send_command("set max_tilt 0.45").code == ResultCode::Applied);
+                CHECK(sitl.send_command("set yaw_kp 0.025").code == ResultCode::Applied);
+                char cmd[64];
+                for (unsigned i = 0; i < 4; ++i)
+                {
+                    std::snprintf(cmd, sizeof(cmd), "set lqr_k%u %.6f", i,
+                                  static_cast<double>(lqr_k[i]));
+                    CHECK(sitl.send_command(cmd).code == ResultCode::Applied);
+                }
+                sitl.plant().release_hold();
+                CHECK(sitl.send_command("arm").code == ResultCode::Applied);
+                sitl.advance_ms(2000);
+                sitl.advance_ms(60, 0.035);
+                sitl.advance_ms(3940);
+                CHECK(sitl.snapshot().mode == Mode::Balancing);
+                CHECK(sitl.snapshot().fault == Fault::None);
+                CHECK(std::fabs(sitl.plant().state().pitch_rad) < 0.04);
+            }
+        }
+    }
+}
+
 int main(int argc, char **argv)
 {
     CHECK(argc == 2);
@@ -158,7 +229,8 @@ int main(int argc, char **argv)
                  {"pid_recovery_and_disturbance", pid_recovery_and_disturbance},
                  {"lqr_return_to_origin", lqr_return_to_origin},
                  {"drive_and_yaw", drive_and_yaw},
-                 {"tilt_cutoff", tilt_cutoff}};
+                 {"tilt_cutoff", tilt_cutoff},
+                 {"floor_robustness_envelope", floor_robustness_envelope}};
 
     for (const auto &test : cases)
     {

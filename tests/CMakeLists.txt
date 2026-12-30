@@ -94,7 +94,7 @@ add_executable(sitl_tests sitl_tests.cpp)
 target_link_libraries(sitl_tests PRIVATE robot_sim)
 target_compile_options(sitl_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
 foreach(case uncontrolled_fall pid_recovery_and_disturbance lqr_return_to_origin drive_and_yaw
-             tilt_cutoff)
+             tilt_cutoff floor_robustness_envelope)
     add_test(NAME sitl.${case} COMMAND sitl_tests ${case})
 endforeach()
 
