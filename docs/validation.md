@@ -361,4 +361,8 @@ idf.py -B build-esp32 build
     2. 加速段（`0..38 rad/s`）`Iq ≈ +0.025..+0.038 A`（保守 `current_pi_i=10.0` 下存在斜坡跟踪误差）；高速段（`> 45 rad/s`，电频率 `> 50 Hz`）受 `400 Hz` FOC 采样/角度滞后与 d/q 耦合影响，`Iq` 升至 `+0.151 / +0.167 A`（实际自平衡轮速一般 `< 15 rad/s` 位于线性低速区）；
     3. 撤电滑行期间 `M0` 约 `0.45 s` 停转并有微小回弹，而 `M1` 自由滑行更久（提醒实物复核左轮是否有轻触支架/线束或机械阻尼差异）。
   - **清理核验**：`disarm` 后下发 `set pitch_offset 0 / pitch_kp 0 / torque_limit 0.005`（`request_id` 17/18/19 均 `applied / ok`），安全回到 `standby`、`pitch_offset_rad=0.0`、`control_enabled=false`、`motor_current_valid=false`。
-- **尚未验证**：物理手倾 `Fault::Tilt` 实时断电保护与直立 `reset` 恢复、后倾对称极性、电流环 PI 带宽整定、`Kt` 实测辨识、门控掉电电气波形以及 PID/LQR 实车自平衡控制。
+- **Stage 4：零力矩物理手倾 `Fault::Tilt` 自动断电与直立 `reset` 恢复实测（`max_tilt=0.25 rad ≈ 14.3°`，`pitch_kp=0`）**：
+  - 零力矩进入 `balancing`（`left/right_torque=0.0`、`left_iq=-0.007 A`、`right_iq=0.000 A`、`slow_dt_us=5,000`）。
+  - 用户用手前倾触发精准单帧切断：`seq=30167`（`pitch_rad=+0.2495 rad / +14.29°`，`control_enabled=true`、`motor_current_valid=true`、`l_iq=-0.002 A`、`r_iq=-0.002 A`）→ **`seq=30168`（`pitch_rad=+0.2566 rad / +14.70°`，`control_enabled=false`、`motor_current_valid=false`、`l_iq=None`、`r_iq=None`）**，峰值倾角 **`+1.1931 rad`（`+68.36°`）**，`SystemHealth` 同步锁存 `mode=fault`、`fault=tilt`、`slow_dt_us=5,000`、`vbus=11.811 V`（累计 **`37,672` 包**，零 CRC / 零丢包 / 零 I²C 错误 / 零 `telemetry_dropped`）。
+  - 摆正至 `pitch_rad=-0.0084 rad` 后核验互锁与恢复：`arm`（`request_id=22`）→ **`rejected reason=faulted`**（`mode=fault`、`fault=tilt`、`output_enabled=false`）；`reset`（`request_id=23`）→ **`applied ok`**（`mode=standby`、`fault=none`、`output_enabled=false`）；`set max_tilt 0.5`（`request_id=24`）→ **`applied ok`**（`ready=true`、`mode=standby`、`control_enabled=false`）。
+- **尚未验证**：后倾对称极性、电流环 PI 带宽整定、`Kt` 实测辨识、门控掉电电气波形（示波器/硬件层面）以及 PID/LQR 实车自平衡控制。
