@@ -250,6 +250,46 @@ canvas.wb-plot {
   align-items: center;
   margin-top: 10px;
 }
+.wb-tuning {
+  margin-top: 8px;
+  border: 1px solid var(--border, #e2e8f0);
+  border-radius: 7px;
+  padding: 8px 10px;
+  background: var(--background, #ffffff);
+}
+.wb-tuning summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 12px;
+}
+.wb-tune-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(126px, 1fr));
+  gap: 6px;
+  margin-top: 8px;
+}
+.wb-tune-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  color: var(--muted-foreground, #64748b);
+}
+.wb-tune-field input {
+  width: 100%;
+  padding: 4px 6px;
+  border: 1px solid var(--border, #cbd5e1);
+  border-radius: 5px;
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+}
+.wb-tune-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin-top: 8px;
+}
 </style>
 </head>
 <body>
@@ -261,6 +301,7 @@ canvas.wb-plot {
         <span id="badgeSource" class="wb-badge mode-replay">REPLAY</span>
       </h1>
       <div class="wb-badges">
+        <span id="badgeVbus" class="wb-badge">Vbus 未测量</span>
         <span id="badgeCoord" class="wb-badge">坐标检查中</span>
         <span id="badgeCurrent" class="wb-badge">电流检查中</span>
         <span id="badgeLink" class="wb-badge ok">CRC 0 · 丢包 0</span>
@@ -328,12 +369,36 @@ canvas.wb-plot {
       <div id="cmdBar" class="wb-cmd-bar" style="display:none;">
         <button class="wb-btn danger" type="button" data-cmd="emergency">EMERGENCY 急停</button>
         <button class="wb-btn" type="button" data-cmd="disarm">Disarm</button>
+        <button class="wb-btn" type="button" data-cmd="reset">Reset</button>
+        <button class="wb-btn" type="button" data-confirm-cmd="calibrate" data-confirm-msg="确认双轮已悬空且 12V 已开启？即将执行 FOC 校准。">Calibrate</button>
+        <button class="wb-btn" type="button" data-confirm-cmd="arm" data-confirm-msg="确认场地安全、参数已核对？即将进入 balancing 输出态。">Arm</button>
         <button class="wb-btn" type="button" data-cmd="stop">Stop</button>
         <button class="wb-btn" type="button" data-cmd="status">Status</button>
         <button class="wb-btn" type="button" data-cmd="telemetry binary">Binary流</button>
         <input id="cmdInput" class="wb-input" style="flex:1 1 150px;" placeholder="输入行命令 (如 set pitch_offset -0.01)">
         <button id="btnSendCmd" class="wb-btn primary" type="button">发送</button>
       </div>
+
+      <details id="tuningPanel" class="wb-tuning" style="display:none;">
+        <summary>Standby 调参（逐条间隔 300ms 发送，防队列溢出）</summary>
+        <div class="wb-tune-grid">
+          <label class="wb-tune-field">pitch_offset (rad)<input data-param="pitch_offset" type="number" step="0.001" placeholder="留空不改"></label>
+          <label class="wb-tune-field">max_tilt (rad)<input data-param="max_tilt" type="number" step="0.05" placeholder="如 0.45"></label>
+          <label class="wb-tune-field">torque_limit (N·m)<input data-param="torque_limit" type="number" step="0.005" placeholder="如 0.045"></label>
+          <label class="wb-tune-field">max_pitch (rad)<input data-param="max_pitch" type="number" step="0.05" placeholder="如 0.20"></label>
+          <label class="wb-tune-field">max_i_pitch (rad)<input data-param="max_i_pitch" type="number" step="0.01" placeholder="如 0.08"></label>
+          <label class="wb-tune-field">pitch_kp<input data-param="pitch_kp" type="number" step="0.01" placeholder="如 0.42"></label>
+          <label class="wb-tune-field">pitch_kd<input data-param="pitch_kd" type="number" step="0.002" placeholder="如 0.038"></label>
+          <label class="wb-tune-field">speed_kp<input data-param="speed_kp" type="number" step="0.01" placeholder="如 0.14"></label>
+          <label class="wb-tune-field">speed_ki<input data-param="speed_ki" type="number" step="0.01" placeholder="如 0.04"></label>
+          <label class="wb-tune-field">yaw_kp<input data-param="yaw_kp" type="number" step="0.005" placeholder="如 0.025"></label>
+        </div>
+        <div class="wb-tune-actions">
+          <button id="btnReadPitchZero" class="wb-btn" type="button">读取当前 Pitch 为零点</button>
+          <button id="btnApplyTuning" class="wb-btn primary" type="button">下发调参</button>
+          <span id="tuningStatus" class="wb-mono"></span>
+        </div>
+      </details>
 
       <div id="eventLog" class="wb-log"></div>
     </div>
@@ -397,6 +462,7 @@ canvas.wb-plot {
   }
 
   const elSource = document.getElementById("badgeSource");
+  const elVbus = document.getElementById("badgeVbus");
   const elCoord = document.getElementById("badgeCoord");
   const elCurrent = document.getElementById("badgeCurrent");
   const elLink = document.getElementById("badgeLink");
@@ -406,9 +472,11 @@ canvas.wb-plot {
   const elPlay = document.getElementById("btnPlay");
   const elLog = document.getElementById("eventLog");
   const elCmdBar = document.getElementById("cmdBar");
+  const elTuningPanel = document.getElementById("tuningPanel");
 
   if (LIVE_HTTP && !session.readonly) {
     elCmdBar.style.display = "flex";
+    elTuningPanel.style.display = "block";
   }
 
   function findSysForTime(tsUs) {
@@ -472,13 +540,31 @@ canvas.wb-plot {
     const relS = ((f.timestamp_us - t0) * 1e-6).toFixed(3);
     elTime.textContent = `t = ${relS} s (${cursor + 1} / ${fastFrames.length}) [seg ${f.segment_id}]`;
 
+    if (sys && sys.bus_voltage_valid && sys.bus_voltage_v != null) {
+      const v = Number(sys.bus_voltage_v);
+      const dtTxt = sys.slow_dt_us != null ? `${sys.slow_dt_us}us` : "-";
+      elVbus.textContent = `Vbus ${v.toFixed(2)} V · ${dtTxt}`;
+      elVbus.className = "wb-badge " + (v >= 10.5 ? "ok" : (v >= 9.5 ? "warn" : "err"));
+    } else {
+      elVbus.textContent = "Vbus 未测量";
+      elVbus.className = "wb-badge";
+    }
+
     elCoord.textContent = f.body_calibrated ? "车体坐标: 已标定" : "传感器原生轴 (未标定车体)";
     elCoord.className = "wb-badge " + (f.body_calibrated ? "ok" : "warn");
 
-    elCurrent.textContent = f.motor_current_valid ? "相电流 Iq: 有效" : "电流: 未测量 (NullMotors)";
-    elCurrent.className = "wb-badge " + (f.motor_current_valid ? "ok" : "warn");
+    if (f.motor_current_valid) {
+      elCurrent.textContent = "相电流 Iq: 有效";
+      elCurrent.className = "wb-badge ok";
+    } else if (sys && sys.calibration !== "unavailable") {
+      elCurrent.textContent = "电流: 待机/未输出";
+      elCurrent.className = "wb-badge warn";
+    } else {
+      elCurrent.textContent = "电流: 未测量 (NullMotors)";
+      elCurrent.className = "wb-badge warn";
+    }
 
-    const modeTxt = sys ? `${sys.mode} / ${sys.fault}` : (f.control_enabled ? "balancing" : "standby");
+    const modeTxt = sys ? `${sys.mode} / ${sys.fault} · ${sys.calibration}` : (f.control_enabled ? "balancing" : "standby");
     document.getElementById("kvMode").textContent = modeTxt;
 
     const pitchDeg = f.pitch_rad != null ? (f.pitch_rad * 180 / Math.PI).toFixed(2) + "°" : "invalid";
@@ -957,6 +1043,46 @@ canvas.wb-plot {
     for (const btn of elCmdBar.querySelectorAll("button[data-cmd]")) {
       btn.addEventListener("click", () => sendCmd(btn.getAttribute("data-cmd")));
     }
+    for (const btn of elCmdBar.querySelectorAll("button[data-confirm-cmd]")) {
+      btn.addEventListener("click", () => {
+        const msg = btn.getAttribute("data-confirm-msg") || "确认发送该命令？";
+        if (window.confirm(msg)) sendCmd(btn.getAttribute("data-confirm-cmd"));
+      });
+    }
+    const elTuneStatus = document.getElementById("tuningStatus");
+    document.getElementById("btnReadPitchZero").addEventListener("click", () => {
+      const latest = fastFrames.length ? fastFrames[fastFrames.length - 1] : null;
+      if (!latest || latest.pitch_rad == null || !Number.isFinite(latest.pitch_rad)) {
+        elTuneStatus.textContent = "无有效 Pitch 样本";
+        return;
+      }
+      const pInp = elTuningPanel.querySelector('input[data-param="pitch_offset"]');
+      pInp.value = Number(latest.pitch_rad).toFixed(4);
+      elTuneStatus.textContent = `已填入 pitch_offset=${pInp.value} rad`;
+    });
+    document.getElementById("btnApplyTuning").addEventListener("click", async () => {
+      const cmds = [];
+      for (const field of elTuningPanel.querySelectorAll("input[data-param]")) {
+        const raw = field.value.trim();
+        if (!raw) continue;
+        const val = Number(raw);
+        if (!Number.isFinite(val)) {
+          elTuneStatus.textContent = `无效数值: ${field.getAttribute("data-param")}`;
+          return;
+        }
+        cmds.push(`set ${field.getAttribute("data-param")} ${raw}`);
+      }
+      if (!cmds.length) {
+        elTuneStatus.textContent = "请至少填写一项参数";
+        return;
+      }
+      for (let i = 0; i < cmds.length; i++) {
+        elTuneStatus.textContent = `下发 (${i + 1}/${cmds.length}): ${cmds[i]}`;
+        await sendCmd(cmds[i]);
+        if (i + 1 < cmds.length) await new Promise(r => setTimeout(r, 300));
+      }
+      elTuneStatus.textContent = `已发送 ${cmds.length} 条调参命令`;
+    });
     const inp = document.getElementById("cmdInput");
     document.getElementById("btnSendCmd").addEventListener("click", () => {
       sendCmd(inp.value); inp.value = "";

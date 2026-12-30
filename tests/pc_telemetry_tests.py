@@ -255,6 +255,10 @@ class PcTelemetryTests(unittest.TestCase):
             self.assertLess(len(html.encode("utf-8")), 512 * 1024)
             self.assertIn("REPLAY", html)
             self.assertIn("V4 Readonly Replay", html)
+            self.assertIn("badgeVbus", html)
+            self.assertIn("Standby 调参", html)
+            self.assertIn("btnReadPitchZero", html)
+            self.assertIn("btnApplyTuning", html)
 
     def test_04_replay_readonly_guard_and_pty_live_serial_bridge(self) -> None:
         from pc.telemetry_codec import (
