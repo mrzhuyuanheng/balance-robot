@@ -238,6 +238,19 @@ Result Runtime::handle(const Request &request, TimeUs now)
             {
                 reason = Reason::InvalidMode;
             }
+            else if (state_.fault == Fault::Calibration)
+            {
+                if (calibration_ == CalibrationState::Unavailable)
+                {
+                    reason = Reason::NotReady;
+                }
+                else
+                {
+                    controller_.reset();
+                    state_.fault = Fault::None;
+                    state_.mode = Mode::Standby;
+                }
+            }
             else if (!ready(now))
             {
                 reason = Reason::NotReady;

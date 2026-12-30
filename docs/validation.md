@@ -315,3 +315,23 @@ idf.py -B build-esp32 build
     - **母线电压与安全互锁**：`bus_voltage_valid=160/160`，读得 `4.786..4.875 V`（中位 `4.858 V`，最近 `4.849 V`，确认 12V 关断、仅 USB 反灌）；`mode=standby`、`fault=none`、`calibration=idle`、`motors_ready=false`、`control_enabled=false`、`body_calibrated=true`（`seq>=52`，共 `1,544/1,596`）、`vehicle_state_valid=true`（`1,544/1,596`）、`m0/m1_magnet_status=0x27`、`imu/m0/m1_failures=0`。
     - **命令核验**：`status` → `applied`（`EventNotice`：`foc_stat cal=idle m0_off=1.659,1.659 m1_off=1.666,1.665 fail=0`）；`arm` → `rejected reason=not_ready`（`output_enabled=false`）。
 - **尚未验证**：12V 机械开关打开后的 `calibrate` 与 `2ms + 3ms` 闭环 `foc_current` `5000 us / 50.00 Hz` 锁相复测、非零前倾极性（`0.060 A`）与 `Fault::Tilt` 断电保护、门控掉电波形、实际 `Kt` 与 PID/LQR 自平衡控制。
+
+
+## Stage 1 校准失败诊断与两项修复（2026-12-30；已构建待烧录）
+
+- **实板现象（`build-v4-bench-foc`，`37a918b`，12V 开关开启 `11.832 V`）**：
+  - 下发 `calibrate` 后，`M0` 开环扫角正常（`2.6860 → 3.6647 → 2.8455 rad`，`vbus` 最低 `11.794 V`），通过 `RotorNoMove` 与 `PolePairMismatch` 检查；进入 `InlineCurrentSense::driverAlign(3.0f, true)` 后阻塞 `2.224 s` 返回 `0`（`EventNotice`：`foc_fail axis=0 code=6 moved=0.000 align=0,-1 off0=1.66,1.66 off1=1.67,1.67`），安全锁存 `mode=fault`、`fault=calibration`、`GPIO12=LOW`、`slow_dt_us=5000`、`imu/m0/m1_failures=0`、`crc_errors=0`、`dropped_packets=0`。
+- **根因定位**：
+  1. 启动期零电流偏置在 USB 5V 反灌、`GPIO12=LOW` 下采集，与 12V 导通后的 INA240 共模/偏置存在偏移，叠加 `3.0 V` 对齐电压在 SimpleFOC `alignBLDCDriver()` 的 `1.5f` 相电流比值判据边缘失败；且 `driverAlign()` 失败前可能已改写 `pinA/pinB/pinC/gain`，污染重试。
+  2. `Runtime` 的 `Action::Reset` 此前要求完整 `ready(now)`，导致 `bench_foc` 未配置平衡参数时 `Fault::Calibration` 无法通过 `reset` 回 `standby` 重试（死锁至重启）。
+- **修复内容**：
+  - `robot_core/runtime.cpp`：`Action::Reset` 在 `Fault::Calibration` 且后端非 `Unavailable`（且非急停锁存）时允许清回 `standby` 以便重试，`arm` 仍强制完整 `ready(now)`。
+  - `robot_drivers/v4_foc_stage.{hpp,cpp}`：新增 `pin_c` 诊断字段并缓存默认 BSP 引脚/增益；`complete_axis_calibration()` 在 `driverAlign()` 前恢复默认引脚/增益，并在 12V、`GPIO12=HIGH` 与 50% 中心对称零差压 PWM 下（等待 `20 ms` 后采样 `200` 次均值）重测零电流 ADC 偏置并校验 `[0.3, 3.0] V`。
+  - `robot_app/app.cpp`：`max_calibration_us` 由 `15 s` 调至 `20 s`；`foc_fail` 增报故障轴 `p=%d,%d,%d` 与三位小数 `off0/off1`。
+- **验证结果（本次未烧录，因 12V 机械开关当前保持开启）**：
+  - TDD 回归 `core.calibration_fault_reset_retry` 先观察到 RED（`runtime.cpp` 改动前 `reset` 被拒），实现后转 GREEN；`tools/format.py --check`、`git diff --check` 通过；主机 CTest **73/73** 通过（`1.67 s`）。
+  - 四套 240 MHz `-O2` 构建均通过且隔离不变：
+    - `build-esp32` / `build-v4-pid`（`# CONFIG_ROBOT_V4_BENCH_FOC is not set`）：`0x3def0`（`253,680 B`，`24.2% of 1 MiB`）
+    - `build-v4-lqr`（`# CONFIG_ROBOT_V4_BENCH_FOC is not set`）：`0x3de50`（`253,520 B`，`24.2% of 1 MiB`）
+    - `build-v4-bench-foc`（`CONFIG_ROBOT_V4_BENCH_FOC=y`）：`0x7ba60`（`506,464 B`，`48.3% of 1 MiB`，剩余 `52%`）
+- **待执行**：待用户关闭 3S 12V 开关后核对 `bus_voltage_v` 回落至 `~4.85 V`，烧录 `build-v4-bench-foc` 并恢复 12V 校准、`5,000 us` 闭环锁相与非零力矩极性测试。

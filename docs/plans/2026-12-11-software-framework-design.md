@@ -78,7 +78,7 @@ LQR保留四状态`[position_m, speed_mps, pitch_rad, pitch_rate_radps]`零纵�
 启动默认两种配置均configured=false，不猜增益/限值；在Mode::Standby下可通过Request通道（`set <param> <val>`）由Runtime唯一校验并更新控制器增益、max_tilt_rad、wheel_torque_limit_nm和pitch_offset_rad，Balancing/Calibrating/Fault态一律拒绝在线改参以避免力矩阶跃冲击。
 
 分配为left=common-differential、right=common+differential，共同量优先，差动受余量限制。
-电机边界仍为N·m。FocMotorAdapter在FocDriveConfig显式配置极对数、正反转符号、转矩常数Kt、母线与限幅电压/电流后，按`target_iq = clamp(sign * torque_nm / Kt, ±current_limit_a)`驱动FocHardwareStage，并在1ms快环执行非阻塞逐轴开环扫角测向与电零点对齐，在轴对齐结束时调用`V4SimpleFocStage::complete_axis_calibration`执行真实`InlineCurrentSense::driverAlign()`校验/修正INA240相序与极性（完成后立即复查急停锁存并将轴1启动推迟到下一拍以获取新鲜时间戳和编码器读数，彻底避开陈旧状态与重复对齐；通过`CachedEncoderSensor`复用单次AS5600读数、不二次创建`i2c_bus`）。`V4SimpleFocStage::initialize_stage`在`GPIO12=LOW`期间执行`current->init()`与`motor.init(); motor.disable();`并保留偏置与对齐诊断字段。校准完成回Standby时立即调用`OutputPermit::disable`拉低GPIO12，编码器读数超龄或急停锁存时切电；校准失败时保存`FocCalibrationFailure`枚举与故障轴/位移以便上报。
+电机边界仍为N·m。FocMotorAdapter在FocDriveConfig显式配置极对数、正反转符号、转矩常数Kt、母线与限幅电压/电流后，按`target_iq = clamp(sign * torque_nm / Kt, ±current_limit_a)`驱动FocHardwareStage，并在快环执行非阻塞逐轴开环扫角测向与电零点对齐，在轴对齐结束时调用`V4SimpleFocStage::complete_axis_calibration`先恢复默认BSP引脚/增益并在12V与`GPIO12=HIGH`下以中心对称零差压PWM重测零电流ADC偏置，再执行真实`InlineCurrentSense::driverAlign()`校验/修正INA240相序与极性（完成后立即复查急停锁存并将轴1启动推迟到下一拍以获取新鲜时间戳和编码器读数，彻底避开陈旧状态与重复对齐；通过`CachedEncoderSensor`复用单次AS5600读数、不二次创建`i2c_bus`）。`V4SimpleFocStage::initialize_stage`在`GPIO12=LOW`期间执行`current->init()`与`motor.init(); motor.disable();`并保留偏置与对齐诊断字段。校准完成回Standby时立即调用`OutputPermit::disable`拉低GPIO12，编码器读数超龄或急停锁存时切电；校准失败时保存`FocCalibrationFailure`枚举与故障轴/位移以便上报。
 `FocMotorAdapter::disable()`在已处于未激活态时仅执行防御性`permit_.disable()`并跳过重复SVPWM/MCPWM写入，消除待机慢环冗余开销。
 默认生产装配（`CONFIG_ROBOT_V4_BENCH_FOC=n`）继续挂载`NullMotors`保持永不ready、不拉高GPIO12、不猜测任何实物电机参数。仅在显式开启`CONFIG_ROBOT_V4_BENCH_FOC=y`的架空台架校准构建中切换至`V4SimpleFocStage + FocMotorAdapter`（采用已核实V4/2208保守参数：`3.0 V`限压与对齐、`0.3 A`电流限幅、占位`Kt`），且PID/LQR增益、`max_tilt_rad`与`wheel_torque_limit_nm`仍保持未配置/`0`，确保`arm`持续拒绝`not_ready`，仅允许显式`calibrate`逐轴低电压对齐并在`EventNotice`上报校准参数。
 
@@ -86,7 +86,7 @@ LQR保留四状态`[position_m, speed_mps, pitch_rad, pitch_rate_radps]`零纵�
 
 Runtime包含Boot/Standby/Calibrating/Balancing/Fault五种模式，支持显式calibrate/arm/disarm/reset、驾驶来源/会话/序号和过期撤权语义。
 Standby和Fault下step_motor_lifecycle强制调用MotorIO::disable关闭电机功率，禁止上电自动转轮校准。
-calibrate仅允许在Standby且后端非Unavailable时触发（NullMotors直接拒绝NotReady），携带当前门控代次启动非阻塞校准；校准期间可被disarm退回Standby或被emergency立即中止并锁存Fault::Emergency，校准失败锁存Fault::Calibration，校准完成后回到Standby保持输出关闭，等待直立且显式arm。
+calibrate仅允许在Standby且后端非Unavailable时触发（NullMotors直接拒绝NotReady），携带当前门控代次启动非阻塞校准；校准期间可被disarm退回Standby或被emergency立即中止并锁存Fault::Emergency，校准失败锁存Fault::Calibration（在非急停锁存且后端非Unavailable时允许reset回Standby以便重试，而arm仍强制完整ready(now)），校准完成后回到Standby保持输出关闭，等待直立且显式arm。
 RuntimeConfig要求显式配置正值max_tilt_rad：倒地超倾角时禁止arm/reset，Balancing期间一旦|pitch_rad|>max_tilt_rad立即清零输出、调用disable并锁存Fault::Tilt防飞车。
 状态失效、控制无效或时序异常关闭输出并锁存；stop是目标归零，disarm退出校准或平衡，emergency撤销驱动。
 真实电机前仍需电源/温度/过流策略与实测倾倒/门控阈值确定。

@@ -6,7 +6,7 @@ target_compile_options(core_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
 foreach(case ownership expiry invalid_input pid lqr allocation lifecycle fault timing
              balance_disconnect stop_and_arm invalid_control demo cadence tilt_safety
              calibration_lifecycle calibration_abort online_tuning_pid online_tuning_lqr_and_guards
-             telemetry_mode_switching)
+             telemetry_mode_switching calibration_fault_reset_retry)
     add_test(NAME core.${case} COMMAND core_tests ${case})
 endforeach()
 

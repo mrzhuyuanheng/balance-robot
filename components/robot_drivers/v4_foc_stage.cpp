@@ -42,6 +42,9 @@ struct AxisObjects
     std::optional<InlineCurrentSense> current;
     std::optional<BLDCMotor> motor;
     V4FocAxisDiagnostics diag{};
+    int default_pin_a = -1;
+    int default_pin_b = -1;
+    float default_gain = 0.0f;
     bool ready = false;
 };
 
@@ -107,10 +110,14 @@ bool V4SimpleFocStage::initialize_stage(const FocDriveConfig &config)
         }
         // Save measured zero-current ADC offsets before range validation so USB-only diagnostics
         // still expose out-of-range voltages if the INA240 supply rail is unpowered.
+        ax.default_pin_a = pins.current_adc[0];
+        ax.default_pin_b = pins.current_adc[1];
+        ax.default_gain = 1.0f / (board.shunt_ohms * board.current_gain);
         ax.diag.offset_ia_v = ax.current->offset_ia;
         ax.diag.offset_ib_v = ax.current->offset_ib;
         ax.diag.pin_a = ax.current->pinA;
         ax.diag.pin_b = ax.current->pinB;
+        ax.diag.pin_c = ax.current->pinC;
         ax.diag.gain_a = ax.current->gain_a;
         ax.diag.gain_b = ax.current->gain_b;
         if (!std::isfinite(ax.current->offset_ia) || !std::isfinite(ax.current->offset_ib) ||
@@ -192,6 +199,43 @@ bool V4SimpleFocStage::complete_axis_calibration(unsigned axis,
         ax.ready = false;
         return false;
     }
+    // Restore clean BSP defaults so a prior failed driverAlign() cannot poison a retry.
+    ax.current->pinA = ax.default_pin_a;
+    ax.current->pinB = ax.default_pin_b;
+    ax.current->pinC = NOT_SET;
+    ax.current->gain_a = ax.default_gain;
+    ax.current->gain_b = ax.default_gain;
+    ax.current->gain_c = ax.default_gain;
+
+    // Re-measure zero-current ADC offsets live under 12V and GPIO12=HIGH with zero-differential
+    // centered PWM so boot-time 5V-USB offsets do not bias driverAlign().
+    const float zero_v = motor.modulation_centered ? (ax.driver->voltage_limit * 0.5f) : 0.0f;
+    ax.driver->setPwm(zero_v, zero_v, zero_v);
+    _delay(20);
+    constexpr int live_offset_samples = 200;
+    float sum_a = 0.0f;
+    float sum_b = 0.0f;
+    for (int i = 0; i < live_offset_samples; ++i)
+    {
+        sum_a += _readADCVoltageInline(ax.current->pinA, ax.current->params);
+        sum_b += _readADCVoltageInline(ax.current->pinB, ax.current->params);
+        _delay(1);
+    }
+    ax.current->offset_ia = sum_a / static_cast<float>(live_offset_samples);
+    ax.current->offset_ib = sum_b / static_cast<float>(live_offset_samples);
+    ax.current->offset_ic = 0.0f;
+    ax.diag.offset_ia_v = ax.current->offset_ia;
+    ax.diag.offset_ib_v = ax.current->offset_ib;
+    if (!std::isfinite(ax.current->offset_ia) || !std::isfinite(ax.current->offset_ib) ||
+        ax.current->offset_ia < 0.3f || ax.current->offset_ia > 3.0f ||
+        ax.current->offset_ib < 0.3f || ax.current->offset_ib > 3.0f)
+    {
+        ax.driver->setPwm(0.0f, 0.0f, 0.0f);
+        motor.disable();
+        ax.ready = false;
+        return false;
+    }
+
     ax.current->skip_align = false;
     const int align_res =
         ax.current->driverAlign(motor.voltage_sensor_align, motor.modulation_centered);
@@ -199,6 +243,7 @@ bool V4SimpleFocStage::complete_axis_calibration(unsigned axis,
     ax.diag.align_result = align_res;
     ax.diag.pin_a = ax.current->pinA;
     ax.diag.pin_b = ax.current->pinB;
+    ax.diag.pin_c = ax.current->pinC;
     ax.diag.gain_a = ax.current->gain_a;
     ax.diag.gain_b = ax.current->gain_b;
     if (align_res <= 0)

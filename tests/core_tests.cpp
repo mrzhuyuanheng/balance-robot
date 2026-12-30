@@ -660,6 +660,77 @@ void telemetry_mode_switching()
     CHECK(res.snapshot.telemetry_mode == TelemetryMode::Text);
 }
 
+void calibration_fault_reset_retry()
+{
+    PidController controller(PidConfig{});
+    RuntimeConfig bench_cfg{{5000000, 0, 0}, 25000, 0.05f, 0, 0};
+    Runtime runtime(controller, bench_cfg);
+    runtime.start();
+    FakeCalibratingMotors motors;
+    motors.expected_generation = 1;
+    step_motor_lifecycle(runtime, motors, healthy(100), 0.005f, 100, 1, false);
+
+    // Failed calibration latches Fault::Calibration with outputs disabled.
+    motors.fail_on_start = true;
+    CHECK(runtime.handle(request(Action::Calibrate, 1, 100), 100).code == ResultCode::Applied);
+    step_motor_lifecycle(runtime, motors, healthy(105), 0.005f, 105, 1, false);
+    CHECK(runtime.snapshot(105).mode == Mode::Fault);
+    CHECK(runtime.snapshot(105).fault == Fault::Calibration);
+    CHECK(motors.cal == CalibrationState::Failed);
+
+    // Emergency latch still blocks reset.
+    CHECK(runtime.handle_guarded(request(Action::Reset, 2, 106), 106, 1, 1, true).reason ==
+          Reason::Faulted);
+
+    // Fresh non-emergency reset clears Fault::Calibration back to Standby even when the
+    // controller and balance limits remain unconfigured, while arm remains rejected.
+    Runtime retry_runtime(controller, bench_cfg);
+    retry_runtime.start();
+    FakeCalibratingMotors retry_motors;
+    retry_motors.expected_generation = 1;
+    retry_motors.fail_on_start = true;
+    step_motor_lifecycle(retry_runtime, retry_motors, healthy(200), 0.005f, 200, 1, false);
+    CHECK(retry_runtime.handle(request(Action::Calibrate, 1, 200), 200).code ==
+          ResultCode::Applied);
+    step_motor_lifecycle(retry_runtime, retry_motors, healthy(205), 0.005f, 205, 1, false);
+    CHECK(retry_runtime.snapshot(205).mode == Mode::Fault);
+    CHECK(retry_runtime.snapshot(205).fault == Fault::Calibration);
+    CHECK(retry_motors.cal == CalibrationState::Failed);
+
+    const auto reset_res = retry_runtime.handle(request(Action::Reset, 2, 206), 206);
+    CHECK(reset_res.code == ResultCode::Applied);
+    CHECK(reset_res.snapshot.mode == Mode::Standby);
+    CHECK(reset_res.snapshot.fault == Fault::None);
+    CHECK(!reset_res.snapshot.motors.enabled);
+
+    // Arm stays rejected (not_ready), and calibration can be retried cleanly.
+    CHECK(retry_runtime.handle(request(Action::Arm, 3, 207), 207).reason == Reason::NotReady);
+    retry_motors.fail_on_start = false;
+    CHECK(retry_runtime.handle(request(Action::Calibrate, 4, 208), 208).code ==
+          ResultCode::Applied);
+    step_motor_lifecycle(retry_runtime, retry_motors, healthy(210), 0.005f, 210, 1, false);
+    CHECK(retry_runtime.snapshot(210).mode == Mode::Calibrating);
+    retry_motors.cal = CalibrationState::Ready;
+    step_motor_lifecycle(retry_runtime, retry_motors, healthy(215), 0.005f, 215, 1, false);
+    CHECK(retry_runtime.snapshot(215).mode == Mode::Standby);
+    CHECK(!retry_runtime.snapshot(215).motors.enabled);
+
+    // If backend becomes Unavailable, reset must reject NotReady.
+    Runtime unavail_runtime(controller, bench_cfg);
+    unavail_runtime.start();
+    FakeCalibratingMotors unavail_motors;
+    unavail_motors.expected_generation = 1;
+    unavail_motors.fail_on_start = true;
+    step_motor_lifecycle(unavail_runtime, unavail_motors, healthy(300), 0.005f, 300, 1, false);
+    CHECK(unavail_runtime.handle(request(Action::Calibrate, 1, 300), 300).code ==
+          ResultCode::Applied);
+    step_motor_lifecycle(unavail_runtime, unavail_motors, healthy(305), 0.005f, 305, 1, false);
+    CHECK(unavail_runtime.snapshot(305).fault == Fault::Calibration);
+    unavail_motors.cal = CalibrationState::Unavailable;
+    step_motor_lifecycle(unavail_runtime, unavail_motors, healthy(310), 0.005f, 310, 1, false);
+    CHECK(unavail_runtime.handle(request(Action::Reset, 2, 311), 311).reason == Reason::NotReady);
+}
+
 int main(int argc, char **argv)
 {
     CHECK(argc == 2);
@@ -687,7 +758,8 @@ int main(int argc, char **argv)
                  {"calibration_abort", calibration_abort},
                  {"online_tuning_pid", online_tuning_pid},
                  {"online_tuning_lqr_and_guards", online_tuning_lqr_and_guards},
-                 {"telemetry_mode_switching", telemetry_mode_switching}};
+                 {"telemetry_mode_switching", telemetry_mode_switching},
+                 {"calibration_fault_reset_retry", calibration_fault_reset_retry}};
 
     for (const auto &test : cases)
     {

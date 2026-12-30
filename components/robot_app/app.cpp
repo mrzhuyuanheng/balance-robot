@@ -81,7 +81,7 @@ FocDriveConfig bench_foc_drive_config()
     c.sweep_duration_us = 500000;
     c.settle_duration_us = 150000;
     c.zero_hold_us = 500000;
-    c.max_calibration_us = 15000000;
+    c.max_calibration_us = 20000000;
     c.max_encoder_age_us = 10000;
     c.min_calibration_move_rad = 0.08f;
     c.max_pole_pair_error_rad = 0.75f;
@@ -323,14 +323,15 @@ public:
         {
             const auto d0 = foc_stage_.axis_diagnostics(0);
             const auto d1 = foc_stage_.axis_diagnostics(1);
+            const auto &df = (motors_.last_failure_axis() == 0) ? d0 : d1;
             char msg[128];
             std::snprintf(msg, sizeof(msg),
-                          "foc_fail axis=%u code=%u moved=%.3f align=%d,%d off0=%.2f,%.2f "
-                          "off1=%.2f,%.2f\n",
+                          "foc_fail axis=%u code=%u moved=%.3f align=%d,%d p=%d,%d,%d "
+                          "off0=%.3f,%.3f off1=%.3f,%.3f\n",
                           motors_.last_failure_axis(),
                           static_cast<unsigned>(motors_.last_failure()), motors_.last_moved_rad(),
-                          d0.align_result, d1.align_result, d0.offset_ia_v, d0.offset_ib_v,
-                          d1.offset_ia_v, d1.offset_ib_v);
+                          d0.align_result, d1.align_result, df.pin_a, df.pin_b, df.pin_c,
+                          d0.offset_ia_v, d0.offset_ib_v, d1.offset_ia_v, d1.offset_ib_v);
             post_app_notice(msg);
         }
         last_cal_state_ = cur;

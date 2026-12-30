@@ -13,6 +13,7 @@ struct V4FocAxisDiagnostics
     int align_result = -1; // -1=not run, 0=fail, 1..4=SimpleFOC driverAlign flag
     int pin_a = -1;
     int pin_b = -1;
+    int pin_c = -1;
     float gain_a = 0.0f;
     float gain_b = 0.0f;
 };

@@ -21,7 +21,7 @@ UART0、115200、8N1，无流控。设备回显默认关闭，需要时启用终
 | arm | 就绪且倾角在max_tilt_rad内时从待机申请进入平衡；清除旧驾驶目标 |
 | disarm | 退出校准或平衡并禁用输出；不能绕过故障锁存 |
 | emergency | ESP32中独立撤销GPIO12许可并锁存，中止校准或平衡，绕过普通队列/回复额度；不是硬件急停 |
-| reset | 普通核心故障（如直立恢复后的tilt等）恢复至standby；本批ESP32软件emergency锁存不可reset，须重启 |
+| reset | 普通核心故障（如直立恢复后的tilt等）恢复至standby；Fault::Calibration在非急停锁存且后端可用时也可reset回standby以便重试；本批ESP32软件emergency锁存不可reset，须重启 |
 
 速度单位m/s，偏航角速度rad/s。拒绝NaN、Inf、超范围和额外参数。
 V4诊断装配的两项目标上限均为零，取得驾驶权后发送 drive（包括 0 0）也会被拒绝；PID/LQR未配置，Runtime状态无效，motor ready恒false。测试夹具中的速度限制仅为合成值，不用于实车。租约5秒是本次串口会话管理时间。
