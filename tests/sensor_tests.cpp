@@ -244,6 +244,53 @@ void decimated_status()
             CHECK(!c0 && !c1);
         }
     }
+
+    // Active 2ms+3ms (slow_divider=2, interval=8, phase=0/4) schedule: after tick #1 boot check,
+    // M0 checks 0x0B strictly on slow slices {2, 10, 18, 26} and M1 on {6, 14, 22, 30}.
+    Registers r4;
+    r4.regs[0x0c] = 0x04;
+    Registers r5;
+    r5.regs[0x0c] = 0x04;
+    As5600 m0_400(r4, 8, 0);
+    As5600 m1_400(r5, 8, 4);
+    for (unsigned tick = 1; tick <= 32; ++tick)
+    {
+        const unsigned b0 = r4.status_reads;
+        const unsigned b1 = r5.status_reads;
+        CHECK(m0_400.read().valid);
+        CHECK(m1_400.read().valid);
+        const bool c0 = r4.status_reads > b0;
+        const bool c1 = r5.status_reads > b1;
+        CHECK(c0 == (tick == 1 || tick == 2 || tick == 10 || tick == 18 || tick == 26));
+        CHECK(c1 == (tick == 1 || tick == 6 || tick == 14 || tick == 22 || tick == 30));
+        if (tick > 1 && tick % 2 != 0)
+        {
+            CHECK(!c0 && !c1);
+        }
+    }
+    // Mid-cycle drift followed by resync_status_phase() must restore the exact same slow slices.
+    for (unsigned i = 0; i < 3; ++i)
+    {
+        CHECK(m0_400.read().valid);
+        CHECK(m1_400.read().valid);
+    }
+    m0_400.resync_status_phase();
+    m1_400.resync_status_phase();
+    for (unsigned tick = 1; tick <= 32; ++tick)
+    {
+        const unsigned b0 = r4.status_reads;
+        const unsigned b1 = r5.status_reads;
+        CHECK(m0_400.read().valid);
+        CHECK(m1_400.read().valid);
+        const bool c0 = r4.status_reads > b0;
+        const bool c1 = r5.status_reads > b1;
+        CHECK(c0 == (tick == 2 || tick == 10 || tick == 18 || tick == 26));
+        CHECK(c1 == (tick == 6 || tick == 14 || tick == 22 || tick == 30));
+        if (tick % 2 != 0)
+        {
+            CHECK(!c0 && !c1);
+        }
+    }
 }
 
 int main(int argc, char **argv)

@@ -34,12 +34,15 @@ namespace robot
 {
 namespace
 {
-constexpr unsigned fast_period_ms = 1; // 1ms fast slice (3 per 5ms outer frame).
-constexpr unsigned slow_slice_ms = 2;  // 2ms slow slice covering dual-I2C + BMI160 (3*1+2=5ms).
-constexpr unsigned slow_divider = 4;   // 4 encoder/FOC slices per 5ms (800Hz avg / 200Hz outer).
-constexpr unsigned encoder_status_interval = 16; // 50Hz per-axis AS5600 magnet check.
-constexpr unsigned m0_status_phase = 2;          // Checks on 2ms slow slices 4, 20, 36...
-constexpr unsigned m1_status_phase = 10;         // Checks on 2ms slow slices 12, 28, 44...
+constexpr unsigned fast_period_ms =
+    2; // 2ms fast slice covering dual-AS5600 + dual-FOC (~1.1ms active).
+constexpr unsigned slow_slice_ms =
+    3; // 3ms slow slice covering dual-AS5600 + dual-FOC + BMI160 (~2.4ms active).
+constexpr unsigned slow_divider =
+    2; // 2 encoder/FOC slices per 5ms (400Hz avg / exact 200Hz outer).
+constexpr unsigned encoder_status_interval = 8; // 50Hz per-axis AS5600 magnet check.
+constexpr unsigned m0_status_phase = 0;         // Checks on 3ms slow slices 2, 10, 18...
+constexpr unsigned m1_status_phase = 4;         // Checks on 3ms slow slices 6, 14, 22...
 constexpr unsigned request_capacity = 4;
 constexpr unsigned reply_capacity = 8;
 constexpr unsigned fast_telemetry_capacity = 4;
@@ -226,7 +229,8 @@ public:
             motors_.disable();
             runtime_.emergency(now);
         }
-        // Single-source 1kHz encoder acquisition feeds diagnostics, wheel tracking and MotorIO.
+        // Single-source 400Hz (2ms/3ms) encoder acquisition feeds diagnostics, wheel tracking and
+        // MotorIO.
         const auto m0 = m0_.read();
         const auto m1 = m1_.read();
         const auto tracked0 = wheels_.update_axis(0, m0);
@@ -627,7 +631,7 @@ void application_task(void *)
             }
         }
         // Re-anchor cadence after a blocking driverAlign() call (~2.2s) so the next slow tick
-        // does not spuriously trip Fault::Timing, and re-align AS5600 0x0B phases to 2ms slices.
+        // does not spuriously trip Fault::Timing, and re-align AS5600 0x0B phases to 3ms slices.
         if (cal_blocked)
         {
             app.resync_encoder_phases();
@@ -636,7 +640,7 @@ void application_task(void *)
             overrun_streak = 0;
         }
         // Allow a single isolated 1ms slip so the next slice absorbs a sub-ms tail
-        // while keeping the 3*1ms + 1*2ms outer period locked to 5000us (200Hz); still
+        // while keeping the 2ms + 3ms outer period locked to 5000us (200Hz); still
         // yield immediately on multi-tick (e.g. I2C timeout) or sustained overruns.
         const TickType_t slice_ticks =
             pdMS_TO_TICKS((!cal_blocked && slice.run_slow) ? slow_slice_ms : fast_period_ms);

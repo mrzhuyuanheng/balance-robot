@@ -296,3 +296,15 @@ idf.py -B build-esp32 build
   - **EMI 与链路健康**：20 kHz SVPWM 闭环运行下 **`m0/m1_magnet_status={0x27}`、`imu/m0/m1_failures=0`、`crc_errors=0`、`dropped_packets=0`、`telemetry_dropped=0`**（累计 `16,143` 包）。
   - **关键实时负载实测（优化依据）**：双轴 `loopFOC()` + `4×ADC1` 在 `1 ms` 快拍上叠加双 AS5600 I²C 读取使单拍超出 `1 ms`：`active slow_dt_us` 集中于 **`7,004 us`**（25/36，范围 `6,396..8,000 us`，约 `133..143 Hz`），`FastState` 中位数 **`30,000 us`**（`33.33 Hz`，范围 `28,976..31,624 us`），`imu_age_us` 中位数 **`374 us`**（待机 `95 us`），`enc_age_us` 中位数 **`1,878 us`**（待机 `1,049 us`）。后续应在接非零力矩/平衡前把快拍预算调整至匹配实测耗时（如 `2 ms` 快拍或 `1 kHz` 双轴错峰/异步 I²C）以消除闭环超期。
 - 尚未验证：非零闭环 `Iq` 力矩极性（前倾车轮正转验证）、`Fault::Tilt` 实车断电保护、门控掉电波形、实际 `Kt` 参数辨识与 PID/LQR 平衡控制。
+
+
+## CPU1 `2ms + 3ms = 5ms` 闭环预算升级（2026-12-30；已构建待烧录）
+
+- **升级依据**：基于 Stage B 真实双轴闭环 `foc_current` 实测负载（快拍约 `1.11 ms`、慢拍约 `2.36 ms`，原 `3×1ms+2ms` 调度滑入 `7,004 us`），将 `app.cpp` 调整为 `fast_period_ms=2`、`slow_slice_ms=3`、`slow_divider=2`（`400 Hz` 均值快环 / 精确 `200 Hz` 外环），AS5600 `0x0B` 抽检调整为 `encoder_status_interval=8`、`m0_status_phase=0`、`m1_status_phase=4`（分别落在 `3 ms` 慢拍 `2, 10, 18...` 与 `6, 14, 22...`，`V4BusVoltage` `binary_tick%40==1` 落在空闲慢拍 `4, 84...`）。
+- **主机与四套 ESP32 隔离构建**：
+  - `tools/format.py --check`、`git diff --check` 通过；主机 CTest **72/72** 全部通过（含新增 `sensor.decimated_status` `(interval=8, phase=0/4)` 初始及 `resync_status_phase()` 回归断言）。
+  - 四套 240 MHz `-O2` 构建全部通过且配置隔离不变：
+    - `build-esp32` / `build-v4-pid`（`# CONFIG_ROBOT_V4_BENCH_FOC is not set`）：`0x3dee0`（253,664 B，24.2% of 1 MiB）
+    - `build-v4-lqr`（`# CONFIG_ROBOT_V4_BENCH_FOC is not set`）：`0x3de40`（253,504 B，24.2% of 1 MiB）
+    - `build-v4-bench-foc`（`CONFIG_ROBOT_V4_BENCH_FOC=y`）：`0x7b870`（505,968 B，48.3% of 1 MiB，剩余 52%）
+- **当前状态**：服务端重启后远端 `100.83.223.31:4000` 的 `esp_rfc2217_server.py` 需重启以释放旧会话，故本次**尚未烧录**，待用户确认关闭 12V 并重启串口桥后立即烧录复测闭环 `5000 us / 50.00 Hz` 锁相及非零力矩极性。
