@@ -335,3 +335,30 @@ idf.py -B build-esp32 build
     - `build-v4-lqr`（`# CONFIG_ROBOT_V4_BENCH_FOC is not set`）：`0x3de50`（`253,520 B`，`24.2% of 1 MiB`）
     - `build-v4-bench-foc`（`CONFIG_ROBOT_V4_BENCH_FOC=y`）：`0x7ba60`（`506,464 B`，`48.3% of 1 MiB`，剩余 `52%`）
 - **待执行**：待用户关闭 3S 12V 开关后核对 `bus_voltage_v` 回落至 `~4.85 V`，烧录 `build-v4-bench-foc` 并恢复 12V 校准、`5,000 us` 闭环锁相与非零力矩极性测试。
+
+
+## `ab385b2` 12V 校准复测、`2ms + 3ms` 闭环 `5,000 us` 锁相与前倾极性实测（2026-12-30；当前验证）
+
+- **录制文件与链路**：`v4_live_ab385b2.cobs`（`boot_session=29119`，累计 `19,176` 包，`crc_errors=0`，`framing_errors=1` 仅启动切换，`dropped_packets=0`，`out_of_order_packets=0`，`session_resets=0`，`telemetry_dropped=0`，`imu/m0/m1_failures=0`）。
+- **烧录与 USB 待机（12V 关闭，未发 `calibrate`）**：
+  - `build-v4-bench-foc/balance_robot.bin`（`506,464 B`）写入耗时 `50.5 s`，哈希校验通过并复位。
+  - `bus_voltage_valid=133/133`（`4.786..4.871 V`，USB 反灌），`slow_dt_us=5,000`（`132/133`，首帧 `1,637 us`），`FastState` 稳态 `1,215/1,326` 精确 `20,000 us`（范围 `19,982..20,080 us`），`SystemHealth` `123/132` 精确 `200,000 us`（`199,979..200,080 us`）；`status` 返回 `foc_stat cal=idle m0_off=1.658,1.659 m1_off=1.665,1.665 fail=0`，`arm` 返回 `rejected reason=not_ready`。
+- **Stage 1：12V 实时偏置重测双轴校准与锁相**：
+  - 12V 开启 `11.832 V`（对齐脉冲最低 `11.777 V`），`calibrate` 一次通过，耗时 `~8.245 s`：
+    - `foc_m0 dir=1 zero=1.0692 align=1 pin=39,36 g=2.0,2.0 off=1.656,1.656`（较 USB 启动降 `2..3 mV`）
+    - `foc_m1 dir=1 zero=4.4163 align=1 pin=35,34 g=2.0,2.0 off=1.664,1.664`（较 USB 启动降 `1 mV`）
+  - 校准后锁相：`flags=0xFF`（`60/60`）、`slow_dt_us=5,000`（`60/60`）、`SystemHealth dt=200,000 us`（`59/59`）、`FastState dt=20,000 us`（**`590/590` 零抖动**）、`imu_age=233 us`、`enc_age=1,394 us`。
+- **Stage 2：`0.000 A` 零目标闭环 `foc_current`（`12.840 s`，RAM 限值 `max_tilt=0.5, torque_limit=0.005, max_pitch=0.2`）**：
+  - **`active slow_dt_us`**：**`64/64` 精确 `5,000 us`**（彻底消除此前 `3×1ms+2ms` 的 `7,004 us` 超期）。
+  - `active FastState dt`：`19,950..20,150 us`（中位 **`20,000 us` / `50.00 Hz`**，`643` 帧）；`SystemHealth dt`：`199,950..200,050 us`（`5.00 Hz`）；`imu_age=435 us`（`431..536`），`enc_age=2,059 us`（`2,050..2,186`）。
+  - `motor_current_valid=643/643`；**`left_iq_a = +0.0002 ± 0.0029 A`**（`[-0.0070, +0.0190]`，较此前 `-0.0134 A` 零偏降约 67 倍），**`right_iq_a = +0.0022 ± 0.0100 A`**（`[-0.0280, +0.0240]`）；双轮静止（`m0 ∈ [-0.0902, +0.0788]`、`m1 ∈ [-0.0886, +0.0892] rad/s`）；`vbus=11.815..11.832 V`、`mag=0x27`、零错包。
+- **Stage 3A：虚拟前倾 `+0.060 A` 极性验证（`pitch_offset=-0.10` → `pitch_rad=+0.0921 rad`，`torque_limit=0.003 N·m`，`pitch_kp=0.05`）**：
+  - 受 Tailscale `DERP` 延迟影响，计划 `2 s` 短脉冲实际持续 `6.460 s`（`324` 帧 `FastState`、`32` 帧 `SystemHealth`）。
+  - **极性通过**：`left_torque_nm = right_torque_nm = +0.003 N·m` → `M0` 加速 `0 → -63.74 rad/s`（左轮前进）、`M1` 加速 `0 → +64.03 rad/s`（右轮前进）、`speed_mps = +2.0875 m/s`、`position_m = -0.0001 → +6.2869 m`。
+  - **高速运转期时序与链路**：`active slow_dt_us = 32/32` 精确 `5,000 us`，`FastState dt = 19,922..20,077 us`（中位 `20,000 us`），`vbus = 11.811..11.832 V`，`mag = 0x27`，`fault = none`，零 I²C/CRC 错。
+  - **物理与电流环工程观察**（因此跳过后倾 Stage 3B，避免在 DERP 延迟下再次拉至空载极速）：
+    1. `3.0 V` 限压下空载稳态极速约 `63.6 rad/s`（`~607 RPM`），初步反电动势量级 `Ke ≈ 0.04–0.047 V/(rad/s)`；
+    2. 加速段（`0..38 rad/s`）`Iq ≈ +0.025..+0.038 A`（保守 `current_pi_i=10.0` 下存在斜坡跟踪误差）；高速段（`> 45 rad/s`，电频率 `> 50 Hz`）受 `400 Hz` FOC 采样/角度滞后与 d/q 耦合影响，`Iq` 升至 `+0.151 / +0.167 A`（实际自平衡轮速一般 `< 15 rad/s` 位于线性低速区）；
+    3. 撤电滑行期间 `M0` 约 `0.45 s` 停转并有微小回弹，而 `M1` 自由滑行更久（提醒实物复核左轮是否有轻触支架/线束或机械阻尼差异）。
+  - **清理核验**：`disarm` 后下发 `set pitch_offset 0 / pitch_kp 0 / torque_limit 0.005`（`request_id` 17/18/19 均 `applied / ok`），安全回到 `standby`、`pitch_offset_rad=0.0`、`control_enabled=false`、`motor_current_valid=false`。
+- **尚未验证**：物理手倾 `Fault::Tilt` 实时断电保护与直立 `reset` 恢复、后倾对称极性、电流环 PI 带宽整定、`Kt` 实测辨识、门控掉电电气波形以及 PID/LQR 实车自平衡控制。
