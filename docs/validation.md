@@ -298,7 +298,7 @@ idf.py -B build-esp32 build
 - 尚未验证：非零闭环 `Iq` 力矩极性（前倾车轮正转验证）、`Fault::Tilt` 实车断电保护、门控掉电波形、实际 `Kt` 参数辨识与 PID/LQR 平衡控制。
 
 
-## CPU1 `2ms + 3ms = 5ms` 闭环预算升级（2026-12-30；已构建待烧录）
+## CPU1 `2ms + 3ms = 5ms` 闭环预算升级与 USB 待机实测（2026-12-30；当前验证）
 
 - **升级依据**：基于 Stage B 真实双轴闭环 `foc_current` 实测负载（快拍约 `1.11 ms`、慢拍约 `2.36 ms`，原 `3×1ms+2ms` 调度滑入 `7,004 us`），将 `app.cpp` 调整为 `fast_period_ms=2`、`slow_slice_ms=3`、`slow_divider=2`（`400 Hz` 均值快环 / 精确 `200 Hz` 外环），AS5600 `0x0B` 抽检调整为 `encoder_status_interval=8`、`m0_status_phase=0`、`m1_status_phase=4`（分别落在 `3 ms` 慢拍 `2, 10, 18...` 与 `6, 14, 22...`，`V4BusVoltage` `binary_tick%40==1` 落在空闲慢拍 `4, 84...`）。
 - **主机与四套 ESP32 隔离构建**：
@@ -307,4 +307,11 @@ idf.py -B build-esp32 build
     - `build-esp32` / `build-v4-pid`（`# CONFIG_ROBOT_V4_BENCH_FOC is not set`）：`0x3dee0`（253,664 B，24.2% of 1 MiB）
     - `build-v4-lqr`（`# CONFIG_ROBOT_V4_BENCH_FOC is not set`）：`0x3de40`（253,504 B，24.2% of 1 MiB）
     - `build-v4-bench-foc`（`CONFIG_ROBOT_V4_BENCH_FOC=y`）：`0x7b870`（505,968 B，48.3% of 1 MiB，剩余 52%）
-- **当前状态**：服务端重启后远端 `100.83.223.31:4000` 的 `esp_rfc2217_server.py` 需重启以释放旧会话，故本次**尚未烧录**，待用户确认关闭 12V 并重启串口桥后立即烧录复测闭环 `5000 us / 50.00 Hz` 锁相及非零力矩极性。
+- **实板烧录与 USB 供电待机实测（`37a918b`，12V 机械开关关闭，未下发 `calibrate`）**：
+  - 经 `tools/flash_rfc2217.py`（`--app-only`）烧录 `build-v4-bench-foc`：写入 `505,968 B`（压缩 `281,130 B`），耗时 `52.3 s`，哈希校验通过并复位。
+  - `v4_live_2ms3ms.cobs` 解码（`152,135 B`，`39.320 s`，`boot_session=1423`，`1,766` 包，`crc_errors=0`，`framing_errors=1` 仅启动切换，`dropped_packets=0`，`out_of_order_packets=0`，`session_resets=0`，`telemetry_dropped=0`）：
+    - **`slow_dt_us`**：`159 / 160` 精确 **`5000 us`**（仅启动首帧 `seq=0` 为 `1596 us`）；`SystemHealth` 间距 **`157 / 159` 精确 `200,000 us`（`5.00 Hz`）**，其余两帧为 `199,933 us`（首帧）与 `200,001 us`。
+    - **`FastState`（`1,596` 帧，稳态 `idx>=2` 共 `1,593` 间隔）**：**`1,590 / 1,593` 精确 `20,000 us`（`50.00 Hz`）**，范围 `19,882..20,119 us`（仅 `seq=52` 完成零偏校准瞬间出现单次 `+119 / -118 us` 抖动，下一拍立即恢复）；`imu_age_us` 中位 **`85 us`**（稳态 `84..203 us`），`enc_age_us` 中位 **`1,047 us`**（稳态 `1,046..1,165 us`），零序列空洞。
+    - **母线电压与安全互锁**：`bus_voltage_valid=160/160`，读得 `4.786..4.875 V`（中位 `4.858 V`，最近 `4.849 V`，确认 12V 关断、仅 USB 反灌）；`mode=standby`、`fault=none`、`calibration=idle`、`motors_ready=false`、`control_enabled=false`、`body_calibrated=true`（`seq>=52`，共 `1,544/1,596`）、`vehicle_state_valid=true`（`1,544/1,596`）、`m0/m1_magnet_status=0x27`、`imu/m0/m1_failures=0`。
+    - **命令核验**：`status` → `applied`（`EventNotice`：`foc_stat cal=idle m0_off=1.659,1.659 m1_off=1.666,1.665 fail=0`）；`arm` → `rejected reason=not_ready`（`output_enabled=false`）。
+- **尚未验证**：12V 机械开关打开后的 `calibrate` 与 `2ms + 3ms` 闭环 `foc_current` `5000 us / 50.00 Hz` 锁相复测、非零前倾极性（`0.060 A`）与 `Fault::Tilt` 断电保护、门控掉电波形、实际 `Kt` 与 PID/LQR 自平衡控制。
