@@ -71,11 +71,11 @@ FocDriveConfig bench_foc_drive_config()
     // Calibration-only placeholder; unused because arm remains rejected (not_ready).
     c.torque_constant_nm_per_a = 0.05f;
     c.supply_voltage_v = 12.0f;
-    c.voltage_limit_v = 3.0f;
+    c.voltage_limit_v = 6.0f; // Half-bus ceiling; align remains gentle 3.0V.
     c.align_voltage_v = 3.0f;
-    c.current_limit_a = 0.3f;
-    c.current_pi_p_v_per_a = 0.5f;
-    c.current_pi_i_v_per_as = 10.0f;
+    c.current_limit_a = 1.0f; // Torque still clamped by RAM set torque_limit (boot default 0).
+    c.current_pi_p_v_per_a = 2.0f;
+    c.current_pi_i_v_per_as = 350.0f;
     c.current_lpf_tf_s = 0.002f;
     c.gate_settle_us = 20000;
     c.sweep_duration_us = 500000;
@@ -85,6 +85,7 @@ FocDriveConfig bench_foc_drive_config()
     c.max_encoder_age_us = 10000;
     c.min_calibration_move_rad = 0.08f;
     c.max_pole_pair_error_rad = 0.75f;
+    c.min_bus_voltage_v = 9.5f; // 3S LiPo (~3.17V/cell) guard & USB-only anti-enable lockout.
     return c;
 }
 
@@ -293,6 +294,10 @@ public:
         std::uint16_t mv = 0;
         latest_bus_voltage_valid_ = bus_voltage_.read_mv(mv);
         latest_bus_voltage_mv_ = latest_bus_voltage_valid_ ? mv : 0;
+#if CONFIG_ROBOT_V4_BENCH_FOC
+        motors_.set_bus_voltage(static_cast<float>(latest_bus_voltage_mv_) * 0.001f,
+                                latest_bus_voltage_valid_);
+#endif
     }
 
 #if CONFIG_ROBOT_V4_BENCH_FOC
@@ -319,7 +324,7 @@ public:
         {
             post_foc_axis_notices();
         }
-        else if (last_cal_state_ == CalibrationState::Running && cur == CalibrationState::Failed)
+        else if (last_cal_state_ != CalibrationState::Failed && cur == CalibrationState::Failed)
         {
             const auto d0 = foc_stage_.axis_diagnostics(0);
             const auto d1 = foc_stage_.axis_diagnostics(1);
@@ -550,7 +555,7 @@ void application_task(void *)
     LoopCadence cadence(slow_divider);
     cadence.seed(now_us());
     TimeUs last_diagnostic = 0;
-    unsigned binary_tick = 0;
+    unsigned slow_tick = 0;
     std::uint16_t fast_seq = 0;
     std::uint16_t sys_seq = 0;
     std::uint32_t telemetry_dropped = 0;
@@ -594,6 +599,12 @@ void application_task(void *)
 #endif
             }
             app.tick_slow(slice.slow_dt_s, emergency_stop.generation(), emergency_stop.latched());
+            if (slow_tick % binary_system_divider == 1)
+            {
+                // Poll 5Hz bus ADC2 regardless of telemetry mode so 3S under-voltage protection
+                // stays active in Text/Off modes, staggered onto an idle 3ms slow slice.
+                app.sample_bus_voltage();
+            }
             const auto tel_mode = runtime.telemetry_mode();
             if (tel_mode == TelemetryMode::Text)
             {
@@ -607,7 +618,7 @@ void application_task(void *)
             else if (tel_mode == TelemetryMode::Binary)
             {
                 const auto pub_now = now_us();
-                if (binary_tick % binary_fast_divider == 0)
+                if (slow_tick % binary_fast_divider == 0)
                 {
                     const auto fast =
                         app.make_fast_telemetry(channels.boot_session, fast_seq++, pub_now);
@@ -616,20 +627,14 @@ void application_task(void *)
                         ++telemetry_dropped;
                     }
                 }
-                if (binary_tick % binary_system_divider == 0)
+                if (slow_tick % binary_system_divider == 0)
                 {
                     const auto sys = app.make_system_telemetry(channels.boot_session, sys_seq++,
                                                                telemetry_dropped, pub_now);
                     xQueueOverwrite(channels.system_telemetry, &sys);
                 }
-                if (binary_tick % binary_system_divider == 1)
-                {
-                    // Stagger bus ADC2 reads to an idle slow slice so they never collide with
-                    // FastState or AS5600 0x0B magnet-status checks.
-                    app.sample_bus_voltage();
-                }
-                ++binary_tick;
             }
+            ++slow_tick;
         }
         // Re-anchor cadence after a blocking driverAlign() call (~2.2s) so the next slow tick
         // does not spuriously trip Fault::Timing, and re-align AS5600 0x0B phases to 3ms slices.

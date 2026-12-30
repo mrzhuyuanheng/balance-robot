@@ -366,3 +366,23 @@ idf.py -B build-esp32 build
   - 用户用手前倾触发精准单帧切断：`seq=30167`（`pitch_rad=+0.2495 rad / +14.29°`，`control_enabled=true`、`motor_current_valid=true`、`l_iq=-0.002 A`、`r_iq=-0.002 A`）→ **`seq=30168`（`pitch_rad=+0.2566 rad / +14.70°`，`control_enabled=false`、`motor_current_valid=false`、`l_iq=None`、`r_iq=None`）**，峰值倾角 **`+1.1931 rad`（`+68.36°`）**，`SystemHealth` 同步锁存 `mode=fault`、`fault=tilt`、`slow_dt_us=5,000`、`vbus=11.811 V`（累计 **`37,672` 包**，零 CRC / 零丢包 / 零 I²C 错误 / 零 `telemetry_dropped`）。
   - 摆正至 `pitch_rad=-0.0084 rad` 后核验互锁与恢复：`arm`（`request_id=22`）→ **`rejected reason=faulted`**（`mode=fault`、`fault=tilt`、`output_enabled=false`）；`reset`（`request_id=23`）→ **`applied ok`**（`mode=standby`、`fault=none`、`output_enabled=false`）；`set max_tilt 0.5`（`request_id=24`）→ **`applied ok`**（`ready=true`、`mode=standby`、`control_enabled=false`）。
 - **尚未验证**：后倾对称极性、电流环 PI 带宽整定、`Kt` 实测辨识、门控掉电电气波形（示波器/硬件层面）以及 PID/LQR 实车自平衡控制。
+
+
+## 3S `9.5 V` 母线欠压保护、电流环 PI 升级与 USB 实板拦截实测（2026-12-30；当前验证）
+
+- **改动内容**：
+  - `robot_core/foc_motor_adapter.{hpp,cpp}`：新增 `FocDriveConfig::min_bus_voltage_v`、`FocCalibrationFailure::BusUnderVoltage (=7)` 及 `set_bus_voltage(v, valid)`；开启时（`>0`）若母线无效/NaN/低于阈值，在 `start_calibration()` 拉高 `GPIO12` 之前即刻拒校，`ready()` 返回 `false`，校准中或运行中跌压则立即关闭双轴与 `permit_`。
+  - `robot_app/app.cpp`：`CONFIG_ROBOT_V4_BENCH_FOC=y`（默认仍为 `n` / `NullMotors`）升级为 `voltage_limit_v=6.0`（半母线上限，`align_voltage_v` 保持 `3.0 V`）、`current_limit_a=1.0`、`current_pi_p=2.0`、`current_pi_i=350.0`、`min_bus_voltage_v=9.5`（PID/LQR 增益与运行限值上电仍为 `0`）；`slow_tick` 将 5 Hz `V4BusVoltage` 采样移出遥测模式分支并喂给 `motors_`，`report_foc_transitions()` 在 `Idle → Failed` 同样上报 `foc_fail`。
+- **主机 TDD 与四套 ESP32 隔离构建**：
+  - 新增 `foc.bus_undervoltage_guard`（先观察到 RED 失败再实现转 GREEN）；`tools/format.py --check`、`git diff --check` 通过；主机 CTest **74/74** 通过（`1.68 s`）。
+  - 四套 240 MHz `-O2` 构建全部通过且配置隔离不变：
+    - `build-esp32` / `build-v4-pid`（`# CONFIG_ROBOT_V4_BENCH_FOC is not set`）：`0x3df00`（`253,696 B`，`24.2% of 1 MiB`）
+    - `build-v4-lqr`（`# CONFIG_ROBOT_V4_BENCH_FOC is not set`）：`0x3dec0`（`253,632 B`，`24.2% of 1 MiB`）
+    - `build-v4-bench-foc`（`CONFIG_ROBOT_V4_BENCH_FOC=y`）：`0x7bb20`（`506,656 B`，`48.3% of 1 MiB`，剩余 `52%`）
+- **实板烧录与 USB 供电安全实测（`v4_live_balance_prep.cobs`，12V 开关关闭）**：
+  - `tools/flash_rfc2217.py --app-only` 写入 `506,656 B`，耗时 `50.3 s`，哈希校验通过并复位。
+  - `boot_session=20489`，累计 `7,091` 包（`crc_errors=0`、`framing_errors=1` 仅启动切换、`dropped_packets=0`、`out_of_order_packets=0`、`session_resets=0`、`telemetry_dropped=0`、`imu/m0/m1_failures=0`、`m0/m1_magnet_status=0x27`）：
+    - `bus_voltage_valid=644/644`（`4.790..4.888 V`，USB 反灌）；`slow_dt_us=5,000`（`643/644`，首帧 `1,616 us`）；`FastState` 稳态 `6,428/6,432` 精确 `20,000 us`（`50.00 Hz`）。
+    - 下发 `calibrate` → **`8 ms` 即刻拦截**（未拉高 `GPIO12`，`control_enabled=0`、`motor_current_valid=0`），上报 **`foc_fail axis=0 code=7 moved=0.000 align=-1,-1 p=39,36,-12345 off0=1.659,1.659 off1=1.665,1.666`**，`mode=fault`、`fault=calibration`、`calibration=failed`。
+    - 下发 `reset`（`request_id=5`）→ **`applied ok`**（`mode=standby`、`fault=none`、`output_enabled=false`）；下发 `arm`（`request_id=6`）→ **`rejected reason=not_ready`**（`output_enabled=false`）。
+- **尚未验证**：`6.0 V / 1.0 A / P=2.0 / I=350.0` 在 12V 上电后的电流环阶跃响应、`M0/M1` 机械阻尼复核、地面直立机械零点 `pitch_offset_rad`、实测 `Kt`、门控电气掉电波形与首次地面自平衡控制。

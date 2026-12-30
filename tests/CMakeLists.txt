@@ -85,7 +85,8 @@ target_compile_options(foc_adapter_tests PRIVATE -Wall -Wextra -Wpedantic -Werro
 foreach(case unconfigured_and_bad_stage nonblocking_dual_axis_calibration
              instant_abort_disarm_and_emergency calibration_faults_rotor_stall_and_encoder_drop
              torque_to_iq_and_stale_encoder_cutoff
-             blocking_stage_complete_fresh_axis1_timing_and_emergency)
+             blocking_stage_complete_fresh_axis1_timing_and_emergency
+             bus_undervoltage_guard)
     add_test(NAME foc.${case} COMMAND foc_adapter_tests ${case})
 endforeach()
 

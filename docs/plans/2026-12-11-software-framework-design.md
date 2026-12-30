@@ -1,7 +1,7 @@
 # 二轮平衡车软件设计
 
 更新：2026-12-30。目标硬件仅 DengFOC V4、BMI160、双 AS5600、2208直驱电机。
-当前：已完成 DengFOC V4 实板 USB 上电验证、42 分钟静止基线、车体/双轮极性标定、标称 65.5 mm `StateEstimator`、只读母线电压（`11.832 V`）、可重复双轴 FOC 校准（`align=1`）及 `10.65 s` 零目标闭环 `foc_current` 实测（闭环 `slow_dt_us≈7,004 us`）；依据该实测负载已将 CPU1 双速率单线程调度升级为 `2ms + 3ms = 5ms`（`slow_divider=2`，400 Hz 均值快环 / 精确 200 Hz 慢环 / 精确 50 Hz `FastState`，待重新烧录上板复测）。默认生产装配仍挂载 `NullMotors` 禁用真实电机输出。
+当前：已完成 DengFOC V4 实板 USB 上电验证、42 分钟静止基线、车体/双轮极性标定、标称 65.5 mm `StateEstimator`、只读母线电压（`11.832 V`）、12V 实时偏置重测双轴 FOC 校准（`align=1`）、`2ms + 3ms = 5ms` 闭环 `5,000 us / 50.00 Hz` 锁相、虚拟前倾 `+0.060 A` 正向极性、零力矩物理手倾 `Fault::Tilt` 单帧断电与 `reset` 恢复，以及 3S `9.5 V` 母线欠压保护（USB 实测 `code=7` 瞬时拒校与 `reset` 回待机）。默认生产装配仍挂载 `NullMotors` 禁用真实电机输出。
 本文件维护当前设计；完成情况以 `docs/implementation-status.md` 为准。历史方案见Git与discussion。
 
 ## 1. 结构：四个组件
@@ -78,9 +78,9 @@ LQR保留四状态`[position_m, speed_mps, pitch_rad, pitch_rate_radps]`零纵�
 启动默认两种配置均configured=false，不猜增益/限值；在Mode::Standby下可通过Request通道（`set <param> <val>`）由Runtime唯一校验并更新控制器增益、max_tilt_rad、wheel_torque_limit_nm和pitch_offset_rad，Balancing/Calibrating/Fault态一律拒绝在线改参以避免力矩阶跃冲击。
 
 分配为left=common-differential、right=common+differential，共同量优先，差动受余量限制。
-电机边界仍为N·m。FocMotorAdapter在FocDriveConfig显式配置极对数、正反转符号、转矩常数Kt、母线与限幅电压/电流后，按`target_iq = clamp(sign * torque_nm / Kt, ±current_limit_a)`驱动FocHardwareStage，并在快环执行非阻塞逐轴开环扫角测向与电零点对齐，在轴对齐结束时调用`V4SimpleFocStage::complete_axis_calibration`先恢复默认BSP引脚/增益并在12V与`GPIO12=HIGH`下以中心对称零差压PWM重测零电流ADC偏置，再执行真实`InlineCurrentSense::driverAlign()`校验/修正INA240相序与极性（完成后立即复查急停锁存并将轴1启动推迟到下一拍以获取新鲜时间戳和编码器读数，彻底避开陈旧状态与重复对齐；通过`CachedEncoderSensor`复用单次AS5600读数、不二次创建`i2c_bus`）。`V4SimpleFocStage::initialize_stage`在`GPIO12=LOW`期间执行`current->init()`与`motor.init(); motor.disable();`并保留偏置与对齐诊断字段。校准完成回Standby时立即调用`OutputPermit::disable`拉低GPIO12，编码器读数超龄或急停锁存时切电；校准失败时保存`FocCalibrationFailure`枚举与故障轴/位移以便上报。
+电机边界仍为N·m。FocMotorAdapter在FocDriveConfig显式配置极对数、正反转符号、转矩常数Kt、母线与限幅电压/电流及可选`min_bus_voltage_v`后，按`target_iq = clamp(sign * torque_nm / Kt, ±current_limit_a)`驱动FocHardwareStage，并在快环执行非阻塞逐轴开环扫角测向与电零点对齐，在轴对齐结束时调用`V4SimpleFocStage::complete_axis_calibration`先恢复默认BSP引脚/增益并在12V与`GPIO12=HIGH`下以中心对称零差压PWM重测零电流ADC偏置，再执行真实`InlineCurrentSense::driverAlign()`校验/修正INA240相序与极性（完成后立即复查急停锁存并将轴1启动推迟到下一拍以获取新鲜时间戳和编码器读数，彻底避开陈旧状态与重复对齐；通过`CachedEncoderSensor`复用单次AS5600读数、不二次创建`i2c_bus`）。`V4SimpleFocStage::initialize_stage`在`GPIO12=LOW`期间执行`current->init()`与`motor.init(); motor.disable();`并保留偏置与对齐诊断字段。校准完成回Standby时立即调用`OutputPermit::disable`拉低GPIO12；当`min_bus_voltage_v>0`且母线无效或低于阈值（例如USB 5V反灌）时，`start_calibration()`在拉高`GPIO12`之前即刻拒绝并上报`FocCalibrationFailure::BusUnderVoltage`，校准中/运行中跌压则立即切电；编码器读数超龄或急停锁存时同样切电；校准失败时保存`FocCalibrationFailure`枚举与故障轴/位移以便上报。
 `FocMotorAdapter::disable()`在已处于未激活态时仅执行防御性`permit_.disable()`并跳过重复SVPWM/MCPWM写入，消除待机慢环冗余开销。
-默认生产装配（`CONFIG_ROBOT_V4_BENCH_FOC=n`）继续挂载`NullMotors`保持永不ready、不拉高GPIO12、不猜测任何实物电机参数。仅在显式开启`CONFIG_ROBOT_V4_BENCH_FOC=y`的架空台架校准构建中切换至`V4SimpleFocStage + FocMotorAdapter`（采用已核实V4/2208保守参数：`3.0 V`限压与对齐、`0.3 A`电流限幅、占位`Kt`），且PID/LQR增益、`max_tilt_rad`与`wheel_torque_limit_nm`仍保持未配置/`0`，确保`arm`持续拒绝`not_ready`，仅允许显式`calibrate`逐轴低电压对齐并在`EventNotice`上报校准参数。
+默认生产装配（`CONFIG_ROBOT_V4_BENCH_FOC=n`）继续挂载`NullMotors`保持永不ready、不拉高GPIO12、不猜测任何实物电机参数。仅在显式开启`CONFIG_ROBOT_V4_BENCH_FOC=y`的台架/自平衡准备构建中切换至`V4SimpleFocStage + FocMotorAdapter`（采用`6.0 V`半母线电压上限、`3.0 V`对齐电压、`1.0 A`电流限幅、`P=2.0 / I=350.0`电流环PI、`9.5 V` 3S欠压保护与占位`Kt`；5 Hz `V4BusVoltage`轮询独立于遥测模式持续运行），且PID/LQR增益、`max_tilt_rad`与`wheel_torque_limit_nm`上电默认仍保持未配置/`0`，确保开机`arm`持续拒绝`not_ready`，仅允许在显式校准与Standby调参后受控启用。
 
 ## 6. 状态、安全与所有权
 

@@ -60,7 +60,7 @@ bool valid_foc_config(const FocDriveConfig &c)
         return false;
     }
     if (!finite_non_negative(c.current_pi_p_v_per_a) ||
-        !finite_non_negative(c.current_pi_i_v_per_as))
+        !finite_non_negative(c.current_pi_i_v_per_as) || !finite_non_negative(c.min_bus_voltage_v))
     {
         return false;
     }
@@ -170,6 +170,14 @@ bool FocMotorAdapter::start_calibration(std::uint32_t permit_generation)
     {
         return false;
     }
+    if (!bus_voltage_ok())
+    {
+        last_failure_ = FocCalibrationFailure::BusUnderVoltage;
+        last_failure_axis_ = 0;
+        last_moved_rad_ = 0.0f;
+        abort_to(CalibrationState::Failed);
+        return false;
+    }
     if (permit_.latched() || !encoders_[0].valid || !encoders_[1].valid ||
         !std::isfinite(encoders_[0].angle_rad) || !std::isfinite(encoders_[1].angle_rad))
     {
@@ -237,7 +245,23 @@ void FocMotorAdapter::disable()
 bool FocMotorAdapter::ready() const
 {
     return calibration_state_ == CalibrationState::Ready && calibrated_[0].valid &&
-           calibrated_[1].valid && !permit_.latched();
+           calibrated_[1].valid && !permit_.latched() && bus_voltage_ok();
+}
+
+bool FocMotorAdapter::bus_voltage_ok() const
+{
+    if (config_.min_bus_voltage_v <= 0.0f)
+    {
+        return true;
+    }
+    return bus_voltage_valid_ && std::isfinite(bus_voltage_v_) &&
+           bus_voltage_v_ >= config_.min_bus_voltage_v;
+}
+
+void FocMotorAdapter::set_bus_voltage(float voltage_v, bool valid)
+{
+    bus_voltage_v_ = voltage_v;
+    bus_voltage_valid_ = valid;
 }
 
 void FocMotorAdapter::set_encoders(const EncoderSample &m0, const EncoderSample &m1)
@@ -307,6 +331,13 @@ void FocMotorAdapter::service(TimeUs now)
 {
     if (calibration_state_ == CalibrationState::Running)
     {
+        if (!bus_voltage_ok())
+        {
+            last_failure_ = FocCalibrationFailure::BusUnderVoltage;
+            last_failure_axis_ = cal_axis_;
+            abort_to(CalibrationState::Failed);
+            return;
+        }
         if (permit_.latched() || !permit_.enabled() || !encoders_fresh(now))
         {
             last_failure_ = FocCalibrationFailure::PermitOrEncoder;
@@ -470,7 +501,7 @@ void FocMotorAdapter::service(TimeUs now)
 
     if (calibration_state_ == CalibrationState::Ready && active_output_)
     {
-        if (permit_.latched() || !permit_.enabled() || !encoders_fresh(now))
+        if (permit_.latched() || !permit_.enabled() || !encoders_fresh(now) || !bus_voltage_ok())
         {
             command_ = {};
             active_output_ = false;

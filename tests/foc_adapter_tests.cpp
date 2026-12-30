@@ -5,6 +5,7 @@
 
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <string_view>
 
 namespace
@@ -648,6 +649,120 @@ void test_blocking_stage_complete_fresh_axis1_timing_and_emergency()
     }
 }
 
+void test_bus_undervoltage_guard()
+{
+    struct CountingPermit final : robot::OutputPermit
+    {
+        robot::MemoryOutputPermit inner;
+        unsigned enable_calls = 0;
+
+        std::uint32_t generation() const override
+        {
+            return inner.generation();
+        }
+
+        bool latched() const override
+        {
+            return inner.latched();
+        }
+
+        bool enabled() const override
+        {
+            return inner.enabled();
+        }
+
+        bool acquire_enable(std::uint32_t g) override
+        {
+            ++enable_calls;
+            return inner.acquire_enable(g);
+        }
+
+        void disable() override
+        {
+            inner.disable();
+        }
+
+        void revoke_emergency() override
+        {
+            inner.revoke_emergency();
+        }
+    };
+
+    CountingPermit permit;
+    FakeFocStage stage;
+    auto cfg = valid_cfg();
+    cfg.min_bus_voltage_v = 9.5f;
+
+    robot::FocMotorAdapter motors(permit, stage, cfg);
+    CHECK(motors.initialize());
+    robot::TimeUs now = 10000;
+    motors.set_encoders(stage.sample_encoder(0, now), stage.sample_encoder(1, now));
+
+    // A. Unset or USB-only (4.86 V) bus voltage rejects calibration without enabling GPIO12.
+    CHECK(!motors.start_calibration(permit.generation()));
+    CHECK(motors.calibration_state() == robot::CalibrationState::Failed);
+    CHECK(motors.last_failure() == robot::FocCalibrationFailure::BusUnderVoltage);
+    CHECK(permit.enable_calls == 0);
+
+    motors.set_bus_voltage(4.86f, true);
+    CHECK(!motors.start_calibration(permit.generation()));
+    CHECK(motors.last_failure() == robot::FocCalibrationFailure::BusUnderVoltage);
+    CHECK(permit.enable_calls == 0);
+
+    // B. Valid 11.8 V bus allows full calibration to Ready.
+    motors.set_bus_voltage(11.8f, true);
+    CHECK(motors.start_calibration(permit.generation()));
+    for (unsigned ms = 0;
+         ms < 2500 && motors.calibration_state() == robot::CalibrationState::Running; ++ms)
+    {
+        now += 1000;
+        motors.set_encoders(stage.sample_encoder(0, now), stage.sample_encoder(1, now));
+        motors.service(now);
+    }
+    CHECK(motors.calibration_state() == robot::CalibrationState::Ready);
+    CHECK(motors.ready());
+
+    // C. Dropping bus voltage below 9.5 V while Ready blocks ready() and write().
+    motors.set_bus_voltage(8.9f, true);
+    CHECK(!motors.ready());
+    motors.write({0.02f, 0.02f, true});
+    CHECK(!permit.enabled());
+
+    // Invalid flag or NaN also trips the guard.
+    motors.set_bus_voltage(12.0f, false);
+    CHECK(!motors.ready());
+    motors.set_bus_voltage(std::numeric_limits<float>::quiet_NaN(), true);
+    CHECK(!motors.ready());
+
+    // D. Restoring 11.8 V enables closed-loop output; dropping to 9.0 V mid-run cuts power.
+    motors.set_bus_voltage(11.8f, true);
+    CHECK(motors.ready());
+    motors.set_encoders(stage.sample_encoder(0, now), stage.sample_encoder(1, now));
+    motors.write({0.02f, 0.02f, true});
+    motors.service(now);
+    CHECK(permit.enabled());
+    CHECK(motors.feedback(now).valid);
+
+    now += 1000;
+    motors.set_encoders(stage.sample_encoder(0, now), stage.sample_encoder(1, now));
+    motors.set_bus_voltage(9.0f, true);
+    motors.service(now);
+    CHECK(!permit.enabled());
+    CHECK(!stage.enabled[0] && !stage.enabled[1]);
+    CHECK(!motors.feedback(now).valid);
+
+    // E. Calibration aborts immediately on mid-calibration under-voltage sag.
+    motors.set_bus_voltage(11.8f, true);
+    CHECK(motors.start_calibration(permit.generation()));
+    now += 1000;
+    motors.set_encoders(stage.sample_encoder(0, now), stage.sample_encoder(1, now));
+    motors.set_bus_voltage(9.0f, true);
+    motors.service(now);
+    CHECK(motors.calibration_state() == robot::CalibrationState::Failed);
+    CHECK(motors.last_failure() == robot::FocCalibrationFailure::BusUnderVoltage);
+    CHECK(!permit.enabled());
+}
+
 } // namespace
 
 int main(int argc, char **argv)
@@ -680,6 +795,10 @@ int main(int argc, char **argv)
     else if (name == "blocking_stage_complete_fresh_axis1_timing_and_emergency")
     {
         test_blocking_stage_complete_fresh_axis1_timing_and_emergency();
+    }
+    else if (name == "bus_undervoltage_guard")
+    {
+        test_bus_undervoltage_guard();
     }
     else
     {

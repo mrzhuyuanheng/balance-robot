@@ -30,6 +30,7 @@ struct FocDriveConfig
     TimeUs max_encoder_age_us = 5000;
     float min_calibration_move_rad = 0.08f;
     float max_pole_pair_error_rad = 0.65f;
+    float min_bus_voltage_v = 0.0f; // 0 disables guard; >0 enforces bus >= min_bus_voltage_v.
 };
 
 bool valid_foc_config(const FocDriveConfig &config);
@@ -74,7 +75,8 @@ enum class FocCalibrationFailure : std::uint8_t
     Timeout,
     RotorNoMove,
     PolePairMismatch,
-    StageAlignFailed
+    StageAlignFailed,
+    BusUnderVoltage
 };
 
 // Non-blocking 1kHz dual-axis FOC MotorIO coordinator.
@@ -96,6 +98,7 @@ public:
     void disable() override;
     bool ready() const override;
     void set_encoders(const EncoderSample &m0, const EncoderSample &m1) override;
+    void set_bus_voltage(float voltage_v, bool valid);
     WheelFeedback feedback(TimeUs now) override;
     void write(MotorCommand command) override;
     void service(TimeUs now) override;
@@ -133,6 +136,7 @@ private:
     };
 
     void abort_to(CalibrationState next_state);
+    bool bus_voltage_ok() const;
     bool encoders_fresh(TimeUs now) const;
     void update_unwrapped_calibration_angle(unsigned axis, float raw_angle_rad);
 
@@ -141,6 +145,8 @@ private:
     FocDriveConfig config_;
     CalibrationState calibration_state_ = CalibrationState::Unavailable;
     EncoderSample encoders_[2]{};
+    float bus_voltage_v_ = 0.0f;
+    bool bus_voltage_valid_ = false;
     FocAxisCalibration calibrated_[2]{};
     FocCurrentSample latest_current_[2]{};
     TimeUs latest_current_us_ = 0;
